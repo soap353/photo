@@ -349,14 +349,23 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		sqlQuery += " WHERE " + strings.Join(where, " AND ")
 	}
 	sqlQuery += " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
-	args = append(args, limit, offset)
+	// Fetch limit+1 rows to determine hasMore without an extra COUNT(*) query
+	args = append(args, limit+1, offset)
 
 	assets, err := s.queryAssets(sqlQuery, args...)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"assets": assets})
+	hasMore := false
+	if len(assets) > limit {
+		hasMore = true
+		assets = assets[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"assets":  assets,
+		"hasMore": hasMore,
+	})
 }
 
 func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
@@ -389,26 +398,41 @@ func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
 		out = append(out, a)
 	}
 	rows.Close()
-	for i := range out {
-		out[i].Tags = s.getAssetTags(out[i].ID)
+	if len(out) > 0 {
+		tagMap := s.getTagsBatch(out)
+		for i := range out {
+			if t := tagMap[out[i].ID]; t != nil {
+				out[i].Tags = t
+			} else {
+				out[i].Tags = []string{}
+			}
+		}
 	}
 	return out, nil
 }
 
-func (s *Server) getAssetTags(assetID string) []string {
-	rows, err := s.db.Query(`SELECT t.name FROM tags t JOIN asset_tags at ON at.tag_id = t.id WHERE at.asset_id = ? ORDER BY t.name`, assetID)
+// getTagsBatch loads tags for all returned assets in a single SQLite query (eliminates N+1 queries).
+func (s *Server) getTagsBatch(assets []AssetDTO) map[string][]string {
+	res := make(map[string][]string, len(assets))
+	placeholders := make([]string, len(assets))
+	args := make([]any, len(assets))
+	for i, a := range assets {
+		placeholders[i] = "?"
+		args[i] = a.ID
+	}
+	q := fmt.Sprintf(`SELECT at.asset_id, t.name FROM asset_tags at JOIN tags t ON t.id = at.tag_id WHERE at.asset_id IN (%s) ORDER BY t.name`, strings.Join(placeholders, ","))
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
-		return []string{}
+		return res
 	}
 	defer rows.Close()
-	tags := []string{}
 	for rows.Next() {
-		var name string
-		if rows.Scan(&name) == nil {
-			tags = append(tags, name)
+		var aid, name string
+		if rows.Scan(&aid, &name) == nil {
+			res[aid] = append(res[aid], name)
 		}
 	}
-	return tags
+	return res
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
@@ -641,8 +665,8 @@ func (s *Server) handleListAlbums(w http.ResponseWriter, r *http.Request) {
 	unlocked := s.auth.UnlockedAlbums(r)
 	rows, err := s.db.Query(`
 		SELECT al.id, al.name, al.description, al.cover_asset_id, al.password_hash, al.hide_from_timeline, al.created_at,
-		       (SELECT COUNT(*) FROM album_assets aa WHERE aa.album_id = al.id) AS cnt,
-		       COALESCE((SELECT aa.asset_id FROM album_assets aa JOIN assets a ON a.id = aa.asset_id WHERE aa.album_id = al.id ORDER BY a.taken_at DESC LIMIT 1), '') AS fallback_cover
+		       (SELECT COUNT(*) FROM album_assets aa JOIN assets a ON a.id = aa.asset_id WHERE aa.album_id = al.id AND a.deleted_at IS NULL) AS cnt,
+		       COALESCE((SELECT aa.asset_id FROM album_assets aa JOIN assets a ON a.id = aa.asset_id WHERE aa.album_id = al.id AND a.deleted_at IS NULL ORDER BY a.taken_at DESC LIMIT 1), '') AS fallback_cover
 		FROM albums al ORDER BY al.created_at DESC`)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -866,8 +890,9 @@ func (s *Server) handleRemoveAlbumAsset(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(`
-		SELECT t.name, COUNT(at.asset_id) FROM tags t
-		LEFT JOIN asset_tags at ON at.tag_id = t.id
+		SELECT t.name, COUNT(a.id) FROM tags t
+		JOIN asset_tags at ON at.tag_id = t.id
+		JOIN assets a ON a.id = at.asset_id AND a.deleted_at IS NULL
 		GROUP BY t.id ORDER BY t.name`)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

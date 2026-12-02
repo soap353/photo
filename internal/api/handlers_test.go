@@ -270,16 +270,29 @@ func TestSortOptionsAndSmallThumb(t *testing.T) {
 	idB := upload("zebra.png", 10)
 	_ = upload("alpha.png", 200)
 
-	// Sort by name_asc
-	req := httptest.NewRequest(http.MethodGet, "/api/assets?sort=name_asc", nil)
+	// Sort by name_asc + verify pagination hasMore
+	req := httptest.NewRequest(http.MethodGet, "/api/assets?sort=name_asc&limit=1&offset=0", nil)
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
-	var list struct {
-		Assets []struct{ OrigName string } `json:"assets"`
+	var page1 struct {
+		Assets  []struct{ OrigName string } `json:"assets"`
+		HasMore bool                        `json:"hasMore"`
 	}
-	_ = json.Unmarshal(rr.Body.Bytes(), &list)
-	if len(list.Assets) != 2 || list.Assets[0].OrigName != "alpha.png" || list.Assets[1].OrigName != "zebra.png" {
-		t.Fatalf("expected alpha.png then zebra.png, got %+v", list.Assets)
+	_ = json.Unmarshal(rr.Body.Bytes(), &page1)
+	if len(page1.Assets) != 1 || page1.Assets[0].OrigName != "alpha.png" || !page1.HasMore {
+		t.Fatalf("expected page 1 alpha.png with hasMore=true, got %+v", page1)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/assets?sort=name_asc&limit=1&offset=1", nil)
+	rr2 := httptest.NewRecorder()
+	h.ServeHTTP(rr2, req2)
+	var page2 struct {
+		Assets  []struct{ OrigName string } `json:"assets"`
+		HasMore bool                        `json:"hasMore"`
+	}
+	_ = json.Unmarshal(rr2.Body.Bytes(), &page2)
+	if len(page2.Assets) != 1 || page2.Assets[0].OrigName != "zebra.png" || page2.HasMore {
+		t.Fatalf("expected page 2 zebra.png with hasMore=false, got %+v", page2)
 	}
 
 	// Small thumbnail endpoint works

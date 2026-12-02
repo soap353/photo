@@ -54,6 +54,8 @@ func main() {
 	thumbs := media.NewThumbPool(conn, *dataDir, *workers)
 	ingestor := media.NewIngestor(conn, *dataDir, thumbs)
 	ingestor.PurgeExpiredTrash()
+	// Resume any thumbnails/sprites interrupted by a previous restart
+	thumbs.RegenerateMissing()
 	scanner := media.NewExternalScanner(conn, ingestor)
 	scanner.StartPeriodic(15 * time.Minute)
 

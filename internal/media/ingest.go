@@ -388,6 +388,8 @@ func (in *Ingestor) IndexExternalFile(fullPath, folderID string, info os.FileInf
 	var cameraModel string
 	exifMap := map[string]any{}
 	orientation := 1
+	var probeW, probeH int
+	var probeDur float64
 	if kind == "image" {
 		t, cam, orient, meta := extractEXIF(fullPath)
 		if !t.IsZero() {
@@ -396,18 +398,30 @@ func (in *Ingestor) IndexExternalFile(fullPath, folderID string, info os.FileInf
 		cameraModel = cam
 		orientation = orient
 		exifMap = meta
+	} else if kind == "video" || strings.HasPrefix(mimeType, "audio/") {
+		t, w, h, dur, meta := extractFFprobeMeta(fullPath)
+		if !t.IsZero() {
+			takenAt = t
+		}
+		probeW, probeH, probeDur = w, h, dur
+		exifMap = meta
 	}
+	exifMap["mime"] = mimeType
+	exifMap["extension"] = strings.ToLower(filepath.Ext(origName))
+	exifMap["sizeBytes"] = info.Size()
+	exifMap["fileModifiedAt"] = info.ModTime().UTC().Format(time.RFC3339)
 
 	id := auth.RandomToken(12)
 	exifBytes, _ := json.Marshal(exifMap)
 	_, err = in.db.Exec(`
-		INSERT OR IGNORE INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, external_folder_id, taken_at, camera_model, exif_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, sum, kind, origName, mimeType, info.Size(), fullPath, folderID, takenAt, cameraModel, string(exifBytes),
+		INSERT OR IGNORE INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, external_folder_id, width, height, duration_sec, taken_at, camera_model, exif_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, sum, kind, origName, mimeType, info.Size(), fullPath, folderID, probeW, probeH, probeDur, takenAt, cameraModel, string(exifBytes),
 	)
 	if err != nil {
 		return false, err
 	}
+	in.pairLivePhoto(id, kind, origName)
 
 	if kind == "image" || kind == "video" {
 		in.thumbs.Enqueue(ThumbJob{

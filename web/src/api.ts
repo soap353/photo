@@ -122,14 +122,16 @@ export const api = {
     req<{ ok: boolean }>('/api/login', { method: 'POST', body: JSON.stringify({ password }) }),
   logout: () => req<{ ok: boolean }>('/api/logout', { method: 'POST' }),
 
-  listAssets: (params: { kind?: string; q?: string; favorite?: boolean; tag?: string; sort?: string } = {}) => {
+  listAssets: (params: { kind?: string; q?: string; favorite?: boolean; tag?: string; sort?: string; limit?: number; offset?: number } = {}) => {
     const sp = new URLSearchParams()
     if (params.kind) sp.set('kind', params.kind)
     if (params.q) sp.set('q', params.q)
     if (params.favorite) sp.set('favorite', '1')
     if (params.tag) sp.set('tag', params.tag)
     if (params.sort) sp.set('sort', params.sort)
-    return req<{ assets: Asset[] }>(`/api/assets?${sp.toString()}`)
+    if (params.limit) sp.set('limit', String(params.limit))
+    if (params.offset) sp.set('offset', String(params.offset))
+    return req<{ assets: Asset[]; hasMore: boolean }>(`/api/assets?${sp.toString()}`)
   },
   patchAsset: (id: string, body: { isFavorite?: boolean; tags?: string[] }) =>
     req<Asset>(`/api/assets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),

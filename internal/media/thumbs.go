@@ -58,7 +58,7 @@ func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
 		thumbDir: thumbDir,
 		ffmpeg:   ffmpeg,
 		ffprobe:  ffprobe,
-		jobs:     make(chan ThumbJob, 256),
+		jobs:     make(chan ThumbJob, 2048),
 	}
 	for i := 0; i < workers; i++ {
 		p.wg.Add(1)

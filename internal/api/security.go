@@ -32,6 +32,14 @@ func (rl *rateLimiter) Allow(r *http.Request, limit int, window time.Duration) b
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
+	if len(rl.attempts) > 1000 {
+		for k, v := range rl.attempts {
+			if len(v) == 0 || !v[len(v)-1].After(cutoff) {
+				delete(rl.attempts, k)
+			}
+		}
+	}
+
 	list := rl.attempts[ip]
 	kept := list[:0]
 	for _, t := range list {

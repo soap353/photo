@@ -108,6 +108,8 @@ function LumaApp() {
   const [showFilterMenu, setShowFilterMenu] = useState(false)
 
   const [mediaAssets, setMediaAssets] = useState<Asset[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [memories, setMemories] = useState<Asset[]>([])
   const [fileAssets, setFileAssets] = useState<Asset[]>([])
   const [albums, setAlbums] = useState<Album[]>([])
@@ -137,6 +139,9 @@ function LumaApp() {
   const defaultsApplied = useRef(false)
   const dragDepth = useRef(0)
   const uploadHandlerRef = useRef<(files: FileList | File[]) => void>(() => {})
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const refreshRef = useRef<() => void>(() => {})
+  const PAGE_SIZE = 150
 
   const minCols = 2
   const maxCols = isMobile ? 6 : 12
@@ -239,18 +244,61 @@ function LumaApp() {
         q: search,
         tag: activeTag,
         sort: sortBy,
+        limit: PAGE_SIZE,
+        offset: 0,
       }),
-      api.listAssets({ kind: 'file', q: search, sort: sortBy }),
+      api.listAssets({ kind: 'file', q: search, sort: sortBy, limit: 500 }),
       api.listAlbums(),
       api.listTags(),
       api.memories().catch(() => ({ date: '', count: 0, assets: [] })),
     ])
     setMediaAssets(mRes.assets)
+    setHasMore(Boolean(mRes.hasMore))
     setFileAssets(fRes.assets)
     setAlbums(aRes.albums)
     setTags(tRes.tags)
     setMemories(memRes.assets || [])
   }, [mediaFilter, search, activeTag, sortBy])
+
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMore) return
+    setLoadingMore(true)
+    try {
+      const mRes = await api.listAssets({
+        kind: mediaFilter === 'favorites' ? 'media' : mediaFilter,
+        favorite: mediaFilter === 'favorites',
+        q: search,
+        tag: activeTag,
+        sort: sortBy,
+        limit: PAGE_SIZE,
+        offset: mediaAssets.length,
+      })
+      setMediaAssets((prev) => {
+        const seen = new Set(prev.map((x) => x.id))
+        const fresh = mRes.assets.filter((x) => !seen.has(x.id))
+        return fresh.length > 0 ? [...prev, ...fresh] : prev
+      })
+      setHasMore(Boolean(mRes.hasMore))
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [loadingMore, hasMore, mediaFilter, search, activeTag, sortBy, mediaAssets.length])
+
+  // Infinite scroll observer near the bottom of the dense gallery
+  useEffect(() => {
+    const el = sentinelRef.current
+    if (!el || tab !== 'photos' || !hasMore) return
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          void loadMore()
+        }
+      },
+      { rootMargin: '600px' }
+    )
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [tab, hasMore, loadMore])
 
   useEffect(() => {
     loadStatus().then((s) => {
@@ -268,7 +316,12 @@ function LumaApp() {
     }
   }, [status?.authenticated, loadLibrary])
 
-  // Real-time SSE subscription: automatically updates all open screens when any device adds/edits/removes files
+  refreshRef.current = () => {
+    void loadLibrary()
+    void loadStatus()
+  }
+
+  // Single persistent SSE connection (never reconnects when search/sort changes)
   useEffect(() => {
     if (!status?.authenticated) return
     const es = new EventSource('/api/events')
@@ -276,8 +329,7 @@ function LumaApp() {
     const onChange = () => {
       window.clearTimeout(timer)
       timer = window.setTimeout(() => {
-        void loadLibrary()
-        void loadStatus()
+        refreshRef.current()
       }, 250)
     }
     es.addEventListener('change', onChange)
@@ -286,7 +338,7 @@ function LumaApp() {
       es.removeEventListener('change', onChange)
       es.close()
     }
-  }, [status?.authenticated, loadLibrary, loadStatus])
+  }, [status?.authenticated])
 
   async function handleFilesUpload(fileList: FileList | File[], albumId?: string) {
     const arr = Array.from(fileList)
@@ -783,6 +835,13 @@ function LumaApp() {
                     }}
                   />
                 ))}
+              </div>
+            )}
+
+            {/* Infinite-scroll sentinel */}
+            {hasMore && (
+              <div ref={sentinelRef} className="py-6 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
+                {loadingMore ? 'Loading more...' : ''}
               </div>
             )}
           </div>
