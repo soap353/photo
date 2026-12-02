@@ -245,3 +245,48 @@ func TestExternalFolderIndexingNoCopy(t *testing.T) {
 		t.Fatalf("external file should remain untouched on disk: %v", err)
 	}
 }
+
+func TestSortOptionsAndSmallThumb(t *testing.T) {
+	h, _, cleanup := setupTestServer(t, true)
+	defer cleanup()
+
+	upload := func(name string, r uint8) string {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		fw, _ := w.CreateFormFile("files", name)
+		_, _ = fw.Write(makeTestPNG(t, r, 100, 150))
+		w.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/assets/upload", &body)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		var out struct {
+			Uploaded []struct{ ID string } `json:"uploaded"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		return out.Uploaded[0].ID
+	}
+
+	idB := upload("zebra.png", 10)
+	_ = upload("alpha.png", 200)
+
+	// Sort by name_asc
+	req := httptest.NewRequest(http.MethodGet, "/api/assets?sort=name_asc", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var list struct {
+		Assets []struct{ OrigName string } `json:"assets"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &list)
+	if len(list.Assets) != 2 || list.Assets[0].OrigName != "alpha.png" || list.Assets[1].OrigName != "zebra.png" {
+		t.Fatalf("expected alpha.png then zebra.png, got %+v", list.Assets)
+	}
+
+	// Small thumbnail endpoint works
+	tReq := httptest.NewRequest(http.MethodGet, "/api/assets/"+idB+"/thumb?size=sm", nil)
+	tRR := httptest.NewRecorder()
+	h.ServeHTTP(tRR, tReq)
+	if tRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 for sm thumb, got %d", tRR.Code)
+	}
+}

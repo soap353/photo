@@ -139,59 +139,34 @@ export function Lightbox({
           </span>
         </div>
 
-        <div className="glass-strong rounded-2xl p-1.5 flex items-center gap-1">
-          <button
-            onClick={toggleFavorite}
-            title="Favorite"
-            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 transition cursor-pointer"
-          >
+        <div className="glass-strong rounded-2xl px-3 py-2 flex items-center gap-3.5">
+          <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
             <Heart
               className="w-4 h-4"
               fill={asset.isFavorite ? '#fb7185' : 'none'}
               color={asset.isFavorite ? '#fb7185' : 'currentColor'}
             />
           </button>
-          <button
-            onClick={() => setShowAlbums((v) => !v)}
-            title="Add to Album"
-            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 transition cursor-pointer"
-          >
+          <button onClick={() => setShowAlbums((v) => !v)} title="Add to Album" className="btn-plain p-1">
             <FolderPlus className="w-4 h-4" />
           </button>
-          <button
-            onClick={shareAsset}
-            title="Create Public Share Link"
-            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 transition cursor-pointer"
-          >
+          <button onClick={shareAsset} title="Create Public Share Link" className="btn-plain p-1">
             <Share2 className="w-4 h-4" />
           </button>
-          <a
-            href={`/api/assets/${asset.id}/file?download=1`}
-            title="Download Original"
-            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 transition"
-          >
+          <a href={`/api/assets/${asset.id}/file?download=1`} title="Download Original" className="btn-plain p-1 inline-flex">
             <Download className="w-4 h-4" />
           </a>
           <button
             onClick={() => setShowInfo((v) => !v)}
             title="Details & EXIF"
-            className="w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer"
-            style={{ background: showInfo ? 'var(--pill-active)' : 'transparent' }}
+            className={`btn-plain p-1 ${showInfo ? 'btn-accent' : ''}`}
           >
             <Info className="w-4 h-4" />
           </button>
-          <button
-            onClick={deleteAsset}
-            title="Delete"
-            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-rose-500/20 text-rose-400 transition cursor-pointer"
-          >
+          <button onClick={deleteAsset} title="Delete" className="btn-plain btn-danger p-1">
             <Trash2 className="w-4 h-4" />
           </button>
-          <button
-            onClick={onClose}
-            title="Close (Esc)"
-            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 transition cursor-pointer"
-          >
+          <button onClick={onClose} title="Close (Esc)" className="btn-plain p-1">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -224,11 +199,8 @@ export function Lightbox({
       <div className="flex-1 flex min-h-0 relative px-4 pb-4 gap-4">
         <div className="flex-1 relative flex items-center justify-center min-w-0">
           {index > 0 && (
-            <button
-              onClick={() => onIndexChange(index - 1)}
-              className="hidden sm:flex absolute left-2 z-10 glass-strong w-10 h-10 rounded-full items-center justify-center cursor-pointer hover:scale-105 transition"
-            >
-              <ChevronLeft className="w-5 h-5" />
+            <button onClick={() => onIndexChange(index - 1)} className="btn-plain hidden sm:flex absolute left-3 z-10 p-2">
+              <ChevronLeft className="w-6 h-6" />
             </button>
           )}
 
@@ -251,11 +223,8 @@ export function Lightbox({
           )}
 
           {index < assets.length - 1 && (
-            <button
-              onClick={() => onIndexChange(index + 1)}
-              className="hidden sm:flex absolute right-2 z-10 glass-strong w-10 h-10 rounded-full items-center justify-center cursor-pointer hover:scale-105 transition"
-            >
-              <ChevronRight className="w-5 h-5" />
+            <button onClick={() => onIndexChange(index + 1)} className="btn-plain hidden sm:flex absolute right-3 z-10 p-2">
+              <ChevronRight className="w-6 h-6" />
             </button>
           )}
         </div>
@@ -329,18 +298,14 @@ export function Lightbox({
                   </span>
                 ))}
               </div>
-              <form onSubmit={addTag} className="flex gap-1.5">
+              <form onSubmit={addTag} className="flex items-center gap-2.5">
                 <input
                   value={tagInput}
                   onChange={(e) => setTagInput(e.target.value)}
                   placeholder="Add tag..."
                   className="glass-input flex-1 px-3 py-1.5 rounded-xl text-xs outline-none"
                 />
-                <button
-                  type="submit"
-                  className="px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
-                  style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-                >
+                <button type="submit" className="btn-plain btn-accent py-1 text-xs">
                   Add
                 </button>
               </form>

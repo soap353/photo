@@ -221,6 +221,7 @@ type AssetDTO struct {
 	Height           int            `json:"height"`
 	DurationSec      float64        `json:"durationSec"`
 	TakenAt          string         `json:"takenAt"`
+	CreatedAt        string         `json:"createdAt"`
 	DateGroup        string         `json:"dateGroup"` // MM/DD/YYYY
 	CameraModel      string         `json:"cameraModel"`
 	Exif             map[string]any `json:"exif"`
@@ -292,12 +293,30 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		)`, strings.Join(placeholders, ",")))
 	}
 
-	sqlQuery := `SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+	orderBy := "a.taken_at DESC, a.created_at DESC"
+	switch q.Get("sort") {
+	case "taken_asc":
+		orderBy = "a.taken_at ASC, a.created_at ASC"
+	case "added_desc":
+		orderBy = "a.created_at DESC, a.taken_at DESC"
+	case "added_asc":
+		orderBy = "a.created_at ASC, a.taken_at ASC"
+	case "name_asc":
+		orderBy = "LOWER(a.orig_name) ASC"
+	case "name_desc":
+		orderBy = "LOWER(a.orig_name) DESC"
+	case "size_desc":
+		orderBy = "a.size_bytes DESC"
+	case "size_asc":
+		orderBy = "a.size_bytes ASC"
+	}
+
+	sqlQuery := `SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
 		FROM assets a`
 	if len(where) > 0 {
 		sqlQuery += " WHERE " + strings.Join(where, " AND ")
 	}
-	sqlQuery += " ORDER BY a.taken_at DESC, a.created_at DESC LIMIT ? OFFSET ?"
+	sqlQuery += " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 
 	assets, err := s.queryAssets(sqlQuery, args...)
@@ -319,13 +338,14 @@ func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
 	for rows.Next() {
 		var a AssetDTO
 		var thumbPath, exifStr string
-		var takenAt time.Time
+		var takenAt, createdAt time.Time
 		var isFav int
-		if err := rows.Scan(&a.ID, &a.Kind, &a.OrigName, &a.Mime, &a.SizeBytes, &thumbPath, &a.Width, &a.Height, &a.DurationSec, &takenAt, &a.CameraModel, &exifStr, &isFav, &a.ExternalFolderID); err != nil {
+		if err := rows.Scan(&a.ID, &a.Kind, &a.OrigName, &a.Mime, &a.SizeBytes, &thumbPath, &a.Width, &a.Height, &a.DurationSec, &takenAt, &createdAt, &a.CameraModel, &exifStr, &isFav, &a.ExternalFolderID); err != nil {
 			continue
 		}
 		a.HasThumb = thumbPath != ""
 		a.TakenAt = takenAt.UTC().Format(time.RFC3339)
+		a.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 		a.DateGroup = takenAt.Local().Format("01/02/2006")
 		a.IsFavorite = isFav == 1
 		a.Exif = map[string]any{}
@@ -394,7 +414,7 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "album_locked")
 		return
 	}
-	assets, err := s.queryAssets(`SELECT id, kind, orig_name, mime, size_bytes, thumb_path, width, height, duration_sec, taken_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '') FROM assets WHERE id = ?`, id)
+	assets, err := s.queryAssets(`SELECT id, kind, orig_name, mime, size_bytes, thumb_path, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '') FROM assets WHERE id = ?`, id)
 	if err != nil || len(assets) == 0 {
 		writeErr(w, http.StatusNotFound, "asset not found")
 		return
@@ -456,6 +476,7 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	if thumbPath != "" {
 		_ = os.Remove(thumbPath)
+		_ = os.Remove(strings.TrimSuffix(thumbPath, ".jpg") + "_sm.jpg")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -512,7 +533,14 @@ func (s *Server) serveAssetThumb(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	if thumbPath != "" {
-		if f, err := os.Open(thumbPath); err == nil {
+		target := thumbPath
+		if r.URL.Query().Get("size") == "sm" {
+			sm := strings.TrimSuffix(thumbPath, ".jpg") + "_sm.jpg"
+			if _, err := os.Stat(sm); err == nil {
+				target = sm
+			}
+		}
+		if f, err := os.Open(target); err == nil {
 			defer f.Close()
 			if info, err := f.Stat(); err == nil {
 				w.Header().Set("Content-Type", "image/jpeg")
@@ -737,7 +765,7 @@ func (s *Server) handleAlbumAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assets, err := s.queryAssets(`
-		SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+		SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
 		FROM assets a
 		JOIN album_assets aa ON aa.asset_id = a.id
 		WHERE aa.album_id = ?
@@ -911,11 +939,11 @@ func (s *Server) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 	if ttype == "album" {
 		_ = s.db.QueryRow(`SELECT name FROM albums WHERE id = ?`, tid).Scan(&title)
 		assets, _ = s.queryAssets(`
-			SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+			SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
 			FROM assets a JOIN album_assets aa ON aa.asset_id = a.id WHERE aa.album_id = ? ORDER BY a.taken_at DESC`, tid)
 	} else {
 		assets, _ = s.queryAssets(`
-			SELECT id, kind, orig_name, mime, size_bytes, thumb_path, width, height, duration_sec, taken_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
+			SELECT id, kind, orig_name, mime, size_bytes, thumb_path, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
 			FROM assets WHERE id = ?`, tid)
 		if len(assets) > 0 {
 			title = assets[0].OrigName

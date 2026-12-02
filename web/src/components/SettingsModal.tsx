@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import { FolderPlus, Link2, RefreshCw, Smartphone, Trash2, X } from 'lucide-react'
+import { FolderPlus, Link2, Moon, RefreshCw, Smartphone, Sun, Trash2, X } from 'lucide-react'
 import { api, ExternalFolder, formatBytes, ShareItem, StatusResponse } from '../api'
 
 interface Props {
   status: StatusResponse
+  theme: 'dark' | 'light'
+  onThemeChange: (t: 'dark' | 'light') => void
   onClose: () => void
   onLibraryChanged: () => void
   onToast: (msg: string) => void
 }
 
-export function SettingsModal({ status, onClose, onLibraryChanged, onToast }: Props) {
+export function SettingsModal({ status, theme, onThemeChange, onClose, onLibraryChanged, onToast }: Props) {
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [folders, setFolders] = useState<ExternalFolder[]>([])
   const [shares, setShares] = useState<ShareItem[]>([])
@@ -81,11 +83,37 @@ export function SettingsModal({ status, onClose, onLibraryChanged, onToast }: Pr
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
       <div className="glass-strong rounded-3xl p-6 w-full max-w-xl max-h-[86vh] overflow-y-auto space-y-6">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold tracking-tight">Connect & Settings</h2>
-          <button onClick={onClose} className="w-8 h-8 rounded-xl flex items-center justify-center hover:bg-white/10 cursor-pointer">
+          <h2 className="text-base font-semibold tracking-tight">Settings</h2>
+          <button onClick={onClose} className="btn-plain p-1">
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Appearance / Theme */}
+        <section className="glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold">Appearance</div>
+            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Switch between Dark Obsidian Glass and Light Airy Glass.
+            </div>
+          </div>
+          <div className="flex items-center gap-5 text-xs">
+            <button
+              onClick={() => onThemeChange('dark')}
+              className={`btn-plain py-1 inline-flex items-center gap-1.5 ${theme === 'dark' ? 'btn-tab-active' : ''}`}
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>Dark Glass</span>
+            </button>
+            <button
+              onClick={() => onThemeChange('light')}
+              className={`btn-plain py-1 inline-flex items-center gap-1.5 ${theme === 'light' ? 'btn-tab-active' : ''}`}
+            >
+              <Sun className="w-3.5 h-3.5" />
+              <span>Light Glass</span>
+            </button>
+          </div>
+        </section>
 
         {/* Mobile / LAN Connect */}
         <section className="glass rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4">
@@ -96,11 +124,11 @@ export function SettingsModal({ status, onClose, onLibraryChanged, onToast }: Pr
               <span>Connect on Local Network</span>
             </div>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Scan from your phone on the same Wi-Fi to view and upload photos directly, then tap "Add to Home Screen" for the mobile app feel.
+              Scan from your phone on the same Wi-Fi to view and upload photos directly, then tap "Add to Home Screen".
             </p>
             <div className="flex flex-wrap gap-1.5 pt-1 justify-center sm:justify-start">
               {(status.lanUrls.length ? status.lanUrls : [window.location.origin]).map((u) => (
-                <code key={u} className="text-[11px] px-2.5 py-1 rounded-lg font-mono" style={{ background: 'var(--pill-active)' }}>
+                <code key={u} className="text-[11px] px-2 py-0.5 font-mono" style={{ background: 'var(--pill-active)' }}>
                   {u}
                 </code>
               ))}
@@ -117,7 +145,7 @@ export function SettingsModal({ status, onClose, onLibraryChanged, onToast }: Pr
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
             Index existing folders on your PC or drive in-place without copying files.
           </p>
-          <form onSubmit={addFolder} className="flex flex-col sm:flex-row gap-2">
+          <form onSubmit={addFolder} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <input
               value={extPath}
               onChange={(e) => setExtPath(e.target.value)}
@@ -130,13 +158,8 @@ export function SettingsModal({ status, onClose, onLibraryChanged, onToast }: Pr
               placeholder="Label (optional)"
               className="glass-input sm:w-32 px-3 py-2 rounded-xl text-xs outline-none"
             />
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer disabled:opacity-50"
-              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-            >
-              Add
+            <button type="submit" disabled={busy} className="btn-plain btn-accent py-2 px-1 text-xs">
+              Add Folder
             </button>
           </form>
 
@@ -148,11 +171,11 @@ export function SettingsModal({ status, onClose, onLibraryChanged, onToast }: Pr
                     <div className="font-medium truncate">{f.label} ({f.assetCount})</div>
                     <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>{f.path}</div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button onClick={() => rescan(f.id)} title="Rescan" className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer">
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button onClick={() => rescan(f.id)} title="Rescan" className="btn-plain p-1">
                       <RefreshCw className="w-3.5 h-3.5" />
                     </button>
-                    <button onClick={() => removeFolder(f.id)} title="Remove" className="w-7 h-7 rounded-lg flex items-center justify-center text-rose-400 hover:bg-rose-500/20 cursor-pointer">
+                    <button onClick={() => removeFolder(f.id)} title="Remove" className="btn-plain btn-danger p-1">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -173,7 +196,7 @@ export function SettingsModal({ status, onClose, onLibraryChanged, onToast }: Pr
               {shares.map((s) => (
                 <div key={s.token} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
                   <code className="truncate font-mono text-[11px]">{window.location.origin}/s/{s.token}</code>
-                  <button onClick={() => revokeShare(s.token)} className="text-rose-400 hover:underline shrink-0 cursor-pointer">
+                  <button onClick={() => revokeShare(s.token)} className="btn-plain btn-danger shrink-0 text-xs">
                     Revoke
                   </button>
                 </div>

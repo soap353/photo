@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ChevronDown,
   FileText,
   FolderHeart,
   Heart,
   Image as ImageIcon,
   LogOut,
-  Moon,
   Search,
   Settings,
-  Sun,
+  SlidersHorizontal,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 import { Album, api, Asset, formatDuration, StatusResponse } from './api'
 import { AuthGate } from './components/AuthGate'
@@ -21,28 +23,55 @@ import { PublicShareView } from './components/PublicShareView'
 
 type Tab = 'photos' | 'albums' | 'files'
 type MediaFilter = 'media' | 'image' | 'video' | 'favorites'
+type SortOption =
+  | 'taken_desc'
+  | 'taken_asc'
+  | 'added_desc'
+  | 'added_asc'
+  | 'name_asc'
+  | 'name_desc'
+  | 'size_desc'
+  | 'size_asc'
+
+const SORT_LABELS: Record<SortOption, string> = {
+  taken_desc: 'Date Created (Newest)',
+  taken_asc: 'Date Created (Oldest)',
+  added_desc: 'Date Added (Newest)',
+  added_asc: 'Date Added (Oldest)',
+  name_asc: 'Name (A–Z)',
+  name_desc: 'Name (Z–A)',
+  size_desc: 'Size (Largest)',
+  size_asc: 'Size (Smallest)',
+}
 
 export default function App() {
-  // Handle public share route /s/:token
   const shareMatch = window.location.pathname.match(/^\/s\/([a-zA-Z0-9]+)$/)
   if (shareMatch) {
     return <PublicShareView token={shareMatch[1]} />
   }
-
   return <LumaApp />
 }
 
 function LumaApp() {
   const [status, setStatus] = useState<StatusResponse | null>(null)
   const [tab, setTab] = useState<Tab>('photos')
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = localStorage.getItem('luma-theme')
-    return saved === 'light' ? 'light' : 'dark'
+  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
+    localStorage.getItem('luma-theme') === 'light' ? 'light' : 'dark'
+  )
+
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth < 640)
+  // cols = number of square tiles per row (higher = zoomed out, lower = zoomed in)
+  const [cols, setCols] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('luma-zoom-cols'))
+    if (saved >= 2 && saved <= 12) return saved
+    return window.innerWidth < 640 ? 4 : 7
   })
 
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>('media')
+  const [sortBy, setSortBy] = useState<SortOption>('taken_desc')
   const [search, setSearch] = useState('')
   const [activeTag, setActiveTag] = useState('')
+  const [showFilterMenu, setShowFilterMenu] = useState(false)
 
   const [mediaAssets, setMediaAssets] = useState<Asset[]>([])
   const [fileAssets, setFileAssets] = useState<Asset[]>([])
@@ -54,10 +83,22 @@ function LumaApp() {
   const [uploadPct, setUploadPct] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
   const [toast, setToast] = useState('')
+  const [scrollDate, setScrollDate] = useState('')
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadAlbumRef = useRef<string | undefined>(undefined)
   const toastTimer = useRef<number | undefined>(undefined)
+  const scrollTimer = useRef<number | undefined>(undefined)
+  const gridRef = useRef<HTMLDivElement>(null)
+  const pinchStartDist = useRef<number | null>(null)
+  const pinchStartCols = useRef<number>(cols)
+  const filterMenuRef = useRef<HTMLDivElement>(null)
+
+  const minCols = 2
+  const maxCols = isMobile ? 6 : 12
+  const clampedCols = Math.min(maxCols, Math.max(minCols, cols))
+  // Use ultra-light 160px thumbnails when zoomed out; sharper 640px when zoomed in
+  const useSmallThumb = isMobile ? clampedCols >= 4 : clampedCols >= 6
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -66,10 +107,71 @@ function LumaApp() {
   }, [])
 
   useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 640)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
+    localStorage.setItem('luma-zoom-cols', String(clampedCols))
+  }, [clampedCols])
+
+  useEffect(() => {
     document.documentElement.classList.toggle('theme-dark', theme === 'dark')
     document.documentElement.classList.toggle('theme-light', theme === 'light')
     localStorage.setItem('luma-theme', theme)
   }, [theme])
+
+  // Close filter dropdown on outside click
+  useEffect(() => {
+    if (!showFilterMenu) return
+    const onClick = (e: MouseEvent) => {
+      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setShowFilterMenu(false)
+      }
+    }
+    window.addEventListener('mousedown', onClick)
+    return () => window.removeEventListener('mousedown', onClick)
+  }, [showFilterMenu])
+
+  // Ctrl/Cmd + Wheel smooth zoom on the gallery
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (tab !== 'photos' || lightbox || showSettings) return
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      setCols((c) => {
+        const next = e.deltaY > 0 ? c + 1 : c - 1
+        return Math.min(maxCols, Math.max(minCols, next))
+      })
+    }
+    window.addEventListener('wheel', onWheel, { passive: false })
+    return () => window.removeEventListener('wheel', onWheel)
+  }, [tab, lightbox, showSettings, maxCols])
+
+  // Brief floating translucent date pill while scrolling the dense wall
+  useEffect(() => {
+    const onScroll = () => {
+      if (tab !== 'photos' || mediaAssets.length === 0 || !gridRef.current) return
+      const rect = gridRef.current.getBoundingClientRect()
+      const tileWidth = rect.width / clampedCols
+      const scrolledIntoGrid = Math.max(0, 120 - rect.top)
+      const rowIdx = Math.floor(scrolledIntoGrid / Math.max(1, tileWidth))
+      const assetIdx = Math.min(mediaAssets.length - 1, Math.max(0, rowIdx * clampedCols))
+      const a = mediaAssets[assetIdx]
+      if (a) {
+        const label =
+          sortBy.startsWith('added_')
+            ? new Date(a.createdAt).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
+            : a.dateGroup
+        setScrollDate(label)
+        window.clearTimeout(scrollTimer.current)
+        scrollTimer.current = window.setTimeout(() => setScrollDate(''), 1100)
+      }
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [tab, mediaAssets, clampedCols, sortBy])
 
   const loadStatus = useCallback(async () => {
     const s = await api.status()
@@ -84,8 +186,9 @@ function LumaApp() {
         favorite: mediaFilter === 'favorites',
         q: search,
         tag: activeTag,
+        sort: sortBy,
       }),
-      api.listAssets({ kind: 'file', q: search }),
+      api.listAssets({ kind: 'file', q: search, sort: sortBy }),
       api.listAlbums(),
       api.listTags(),
     ])
@@ -93,7 +196,7 @@ function LumaApp() {
     setFileAssets(fRes.assets)
     setAlbums(aRes.albums)
     setTags(tRes.tags)
-  }, [mediaFilter, search, activeTag])
+  }, [mediaFilter, search, activeTag, sortBy])
 
   useEffect(() => {
     loadStatus().then((s) => {
@@ -103,20 +206,10 @@ function LumaApp() {
 
   useEffect(() => {
     if (status?.authenticated) {
-      const id = window.setTimeout(() => loadLibrary(), 120)
+      const id = window.setTimeout(() => loadLibrary(), 100)
       return () => window.clearTimeout(id)
     }
   }, [status?.authenticated, loadLibrary])
-
-  const groupedMedia = useMemo(() => {
-    const map = new Map<string, Asset[]>()
-    for (const a of mediaAssets) {
-      const arr = map.get(a.dateGroup) || []
-      arr.push(a)
-      map.set(a.dateGroup, arr)
-    }
-    return Array.from(map.entries())
-  }, [mediaAssets])
 
   async function handleFilesUpload(fileList: FileList | File[], albumId?: string) {
     const arr = Array.from(fileList)
@@ -144,6 +237,31 @@ function LumaApp() {
   function triggerUpload(albumId?: string) {
     uploadAlbumRef.current = albumId
     fileInputRef.current?.click()
+  }
+
+  // Two-finger pinch-to-zoom on mobile touchscreens
+  function handleTouchStart(e: React.TouchEvent) {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX
+      const dy = e.touches[0].clientY - e.touches[1].clientY
+      pinchStartDist.current = Math.hypot(dx, dy)
+      pinchStartCols.current = clampedCols
+    }
+  }
+
+  function handleTouchMove(e: React.TouchEvent) {
+    if (e.touches.length === 2 && pinchStartDist.current !== null) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX
+      const dy = e.touches[0].clientY - e.touches[1].clientY
+      const dist = Math.hypot(dx, dy)
+      const ratio = pinchStartDist.current / Math.max(1, dist)
+      const next = Math.round(pinchStartCols.current * ratio)
+      setCols(Math.min(maxCols, Math.max(minCols, next)))
+    }
+  }
+
+  function handleTouchEnd() {
+    pinchStartDist.current = null
   }
 
   if (!status) {
@@ -196,24 +314,23 @@ function LumaApp() {
         }}
       />
 
-      {/* Top Floating Translucent Header */}
-      <header className="sticky top-0 z-30 px-4 sm:px-6 pt-4 pb-2">
-        <div className="max-w-6xl mx-auto glass rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+      {/* Top Floating Translucent Header — Plain Buttons Only */}
+      <header className="sticky top-0 z-30 px-3 sm:px-6 pt-3 pb-2">
+        <div className="max-w-7xl mx-auto glass rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/icon.svg" alt="Luma" className="w-8 h-8 rounded-xl shrink-0" />
+            <img src="/icon.svg" alt="Luma" className="w-7 h-7 rounded-lg shrink-0" />
             <span className="font-semibold tracking-tight text-sm">Luma</span>
             <button
               onClick={() => setShowSettings(true)}
-              className="hidden md:inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full cursor-pointer hover:opacity-90"
-              style={{ background: 'var(--pill-active)', color: 'var(--text-secondary)' }}
+              className="btn-plain hidden md:inline-flex items-center gap-1.5 text-[11px] ml-1"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
               {lanLabel}
             </button>
           </div>
 
-          {/* Desktop Navigation Pills */}
-          <nav className="hidden sm:flex items-center gap-1 text-xs">
+          {/* Desktop Plain Navigation */}
+          <nav className="hidden sm:flex items-center gap-5 text-xs">
             {(
               [
                 ['photos', 'Photos', ImageIcon],
@@ -226,11 +343,7 @@ function LumaApp() {
                 <button
                   key={key}
                   onClick={() => setTab(key)}
-                  className="px-3.5 py-1.5 rounded-xl font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
-                  style={{
-                    background: active ? 'var(--pill-active)' : 'transparent',
-                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  }}
+                  className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}
                 >
                   <Icon className="w-3.5 h-3.5" />
                   {label}
@@ -239,21 +352,12 @@ function LumaApp() {
             })}
           </nav>
 
-          {/* Right Actions */}
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              title="Toggle Dark / Light Frosted Glass"
-              className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer hover:opacity-85"
-              style={{ background: 'var(--pill-active)' }}
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
+          {/* Right Plain Actions (Theme moved to Settings) */}
+          <div className="flex items-center gap-3.5">
             <button
               onClick={() => setShowSettings(true)}
-              title="Connect Phone & Settings"
-              className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer hover:opacity-85"
-              style={{ background: 'var(--pill-active)' }}
+              title="Settings, Theme & Connect Phone"
+              className="btn-plain p-1 inline-flex items-center"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -264,16 +368,14 @@ function LumaApp() {
                   loadStatus()
                 }}
                 title="Lock Luma"
-                className="hidden sm:flex w-9 h-9 rounded-xl items-center justify-center cursor-pointer hover:opacity-85"
-                style={{ background: 'var(--pill-active)' }}
+                className="btn-plain hidden sm:inline-flex p-1 items-center"
               >
                 <LogOut className="w-4 h-4" />
               </button>
             )}
             <button
               onClick={() => triggerUpload()}
-              className="px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95"
-              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+              className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Upload</span>
@@ -283,137 +385,225 @@ function LumaApp() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-4 pb-28 sm:pb-12">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-2 pb-24 sm:pb-10">
         {tab === 'photos' && (
-          <div className="space-y-7">
-            {/* Search & Filter Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="glass rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5 w-full sm:w-80">
-                <Search className="w-4 h-4 opacity-55 shrink-0" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search MM/DD/YYYY, camera, tag, name..."
-                  className="bg-transparent outline-none text-xs w-full"
-                />
+          <div className="space-y-3">
+            {/* Compact Toolbar: Search + Filter/Sort Dropdown + Smooth Zoom Slider */}
+            <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+              <div className="flex items-center gap-3 flex-1 min-w-[200px] max-w-md">
+                <div className="glass rounded-xl px-3 py-1.5 flex items-center gap-2 flex-1">
+                  <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search name, MM/DD/YYYY, camera, tag..."
+                    className="bg-transparent outline-none text-xs w-full"
+                  />
+                </div>
+
+                {/* Filter & Sort Dropdown */}
+                <div className="relative" ref={filterMenuRef}>
+                  <button
+                    onClick={() => setShowFilterMenu((v) => !v)}
+                    className="btn-plain py-1.5 text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Filter & Sort</span>
+                    <ChevronDown className="w-3.5 h-3.5 opacity-60" />
+                  </button>
+
+                  {showFilterMenu && (
+                    <div className="glass-strong rounded-2xl p-4 w-64 absolute left-0 sm:left-auto sm:right-0 top-9 z-40 space-y-4 text-xs">
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                          Sort By
+                        </div>
+                        <div className="flex flex-col items-start gap-1">
+                          {(Object.keys(SORT_LABELS) as SortOption[]).map((opt) => (
+                            <button
+                              key={opt}
+                              onClick={() => {
+                                setSortBy(opt)
+                                setShowFilterMenu(false)
+                              }}
+                              className={`btn-plain py-1 text-left w-full ${sortBy === opt ? 'btn-accent' : ''}`}
+                            >
+                              {SORT_LABELS[opt]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
+                        <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                          Show
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1">
+                          {(
+                            [
+                              ['media', 'All'],
+                              ['image', 'Photos'],
+                              ['video', 'Videos'],
+                              ['favorites', 'Favorites'],
+                            ] as const
+                          ).map(([k, label]) => (
+                            <button
+                              key={k}
+                              onClick={() => {
+                                setMediaFilter(k)
+                                setShowFilterMenu(false)
+                              }}
+                              className={`btn-plain py-0.5 ${mediaFilter === k ? 'btn-tab-active' : ''}`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {tags.length > 0 && (
+                        <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
+                          <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                            Tags
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1">
+                            {activeTag && (
+                              <button
+                                onClick={() => {
+                                  setActiveTag('')
+                                  setShowFilterMenu(false)
+                                }}
+                                className="btn-plain btn-accent py-0.5"
+                              >
+                                Clear #{activeTag}
+                              </button>
+                            )}
+                            {tags.slice(0, 10).map((t) => (
+                              <button
+                                key={t.name}
+                                onClick={() => {
+                                  setActiveTag(t.name)
+                                  setShowFilterMenu(false)
+                                }}
+                                className={`btn-plain py-0.5 ${activeTag === t.name ? 'btn-accent' : ''}`}
+                              >
+                                #{t.name}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {(
-                  [
-                    ['media', 'All'],
-                    ['image', 'Photos'],
-                    ['video', 'Videos'],
-                    ['favorites', 'Favorites'],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    onClick={() => setMediaFilter(k)}
-                    className="px-3 py-1.5 rounded-full transition cursor-pointer"
-                    style={{
-                      background: mediaFilter === k ? 'var(--pill-active)' : 'transparent',
-                      color: mediaFilter === k ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
+              {/* Smooth Zoom Control (Higher value = Zoomed In / Larger Tiles) */}
+              <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <button
+                  onClick={() => setCols((c) => Math.min(maxCols, c + 1))}
+                  title="Zoom out (more tiles)"
+                  className="btn-plain p-1"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="range"
+                  aria-label="Gallery zoom"
+                  min={minCols}
+                  max={maxCols}
+                  step={1}
+                  value={maxCols + minCols - clampedCols}
+                  onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
+                  className="w-24 sm:w-28 accent-[var(--accent)] cursor-pointer"
+                />
+                <button
+                  onClick={() => setCols((c) => Math.max(minCols, c - 1))}
+                  title="Zoom in (larger tiles)"
+                  className="btn-plain p-1"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <span className="hidden sm:inline text-[11px] tabular-nums ml-1">
+                  {mediaAssets.length}
+                </span>
               </div>
             </div>
 
-            {/* Optional Tag Chips */}
-            {tags.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {activeTag && (
-                  <button
-                    onClick={() => setActiveTag('')}
-                    className="px-2.5 py-1 rounded-full cursor-pointer"
-                    style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-                  >
-                    #{activeTag} ×
-                  </button>
-                )}
-                {tags
-                  .filter((t) => t.name !== activeTag)
-                  .slice(0, 10)
-                  .map((t) => (
-                    <button
-                      key={t.name}
-                      onClick={() => setActiveTag(t.name)}
-                      className="glass px-2.5 py-1 rounded-full cursor-pointer hover:opacity-90"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      #{t.name}
-                    </button>
-                  ))}
+            {/* Active Filter/Sort Summary Line */}
+            {(mediaFilter !== 'media' || activeTag || sortBy !== 'taken_desc') && (
+              <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                <span>{SORT_LABELS[sortBy]}</span>
+                {mediaFilter !== 'media' && <span>· {mediaFilter}</span>}
+                {activeTag && <span>· #{activeTag}</span>}
+                <button
+                  onClick={() => {
+                    setMediaFilter('media')
+                    setSortBy('taken_desc')
+                    setActiveTag('')
+                  }}
+                  className="btn-plain btn-accent text-[11px]"
+                >
+                  Reset
+                </button>
               </div>
             )}
 
-            {/* Empty State */}
-            {groupedMedia.length === 0 ? (
+            {/* Empty State or Dense Continuous Square Tile Wall */}
+            {mediaAssets.length === 0 ? (
               <div className="glass rounded-3xl p-12 sm:p-16 text-center space-y-4">
                 <ImageIcon className="w-9 h-9 mx-auto opacity-45" />
                 <div className="text-base font-semibold">Your library is ready</div>
                 <p className="text-xs max-w-sm mx-auto" style={{ color: 'var(--text-secondary)' }}>
-                  Drag & drop photos or videos anywhere on this window, tap Upload from your phone, or connect an existing folder in Settings.
+                  Drag & drop photos or videos anywhere, tap Upload from your phone, or connect an existing folder in Settings.
                 </p>
-                <div className="flex items-center justify-center gap-2.5 pt-2">
-                  <button
-                    onClick={() => triggerUpload()}
-                    className="px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer"
-                    style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-                  >
+                <div className="flex items-center justify-center gap-5 pt-2 text-xs">
+                  <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1">
                     Upload Media
                   </button>
-                  <button
-                    onClick={() => setShowSettings(true)}
-                    className="glass px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer"
-                  >
+                  <button onClick={() => setShowSettings(true)} className="btn-plain py-1">
                     Connect Phone (QR)
                   </button>
                 </div>
               </div>
             ) : (
-              groupedMedia.map(([dateStr, items]) => (
-                <section key={dateStr} className="space-y-3.5">
-                  <div className="flex items-baseline justify-between px-0.5">
-                    <h2 className="text-sm font-semibold tracking-tight">{dateStr}</h2>
-                    <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {items.length} item{items.length === 1 ? '' : 's'}
-                    </span>
+              <div
+                ref={gridRef}
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+                className="grid gap-[3px] select-none"
+                style={{
+                  gridTemplateColumns: `repeat(${clampedCols}, minmax(0, 1fr))`,
+                }}
+              >
+                {mediaAssets.map((a, idx) => (
+                  <div
+                    key={a.id}
+                    onClick={() => setLightbox({ assets: mediaAssets, index: idx })}
+                    className="dense-tile"
+                    title={`${a.origName} (${a.dateGroup})`}
+                  >
+                    <img
+                      src={useSmallThumb ? `/api/assets/${a.id}/thumb?size=sm` : `/api/assets/${a.id}/thumb`}
+                      alt={a.origName}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    {a.isFavorite && clampedCols <= 8 && (
+                      <div className="absolute top-1.5 right-1.5 pointer-events-none">
+                        <Heart className="w-3.5 h-3.5 drop-shadow" fill="#fb7185" color="#fb7185" />
+                      </div>
+                    )}
+                    {a.kind === 'video' && (
+                      <div className="absolute bottom-1 right-1 bg-black/55 text-white px-1.5 py-0.5 text-[10px] font-mono pointer-events-none">
+                        {clampedCols >= 8 ? '▶' : `▶ ${formatDuration(a.durationSec)}`}
+                      </div>
+                    )}
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5 sm:gap-4">
-                    {items.map((a) => {
-                      const flatIndex = mediaAssets.findIndex((x) => x.id === a.id)
-                      return (
-                        <div
-                          key={a.id}
-                          onClick={() => setLightbox({ assets: mediaAssets, index: flatIndex })}
-                          className="photo-tile aspect-[4/3] cursor-pointer"
-                        >
-                          <img
-                            src={`/api/assets/${a.id}/thumb`}
-                            alt={a.origName}
-                            loading="lazy"
-                            className="w-full h-full object-cover"
-                          />
-                          {a.isFavorite && (
-                            <div className="absolute top-2.5 right-2.5 glass w-7 h-7 rounded-full flex items-center justify-center">
-                              <Heart className="w-3.5 h-3.5" fill="#fb7185" color="#fb7185" />
-                            </div>
-                          )}
-                          {a.kind === 'video' && (
-                            <div className="absolute bottom-2.5 right-2.5 glass px-2 py-0.5 rounded-lg text-[11px] font-mono">
-                              ▶ {formatDuration(a.durationSec)}
-                            </div>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              ))
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -438,9 +628,16 @@ function LumaApp() {
         )}
       </main>
 
-      {/* Mobile Floating Bottom Glass Pill Navigation */}
+      {/* Brief Floating Translucent Date Pill on Scroll */}
+      {scrollDate && tab === 'photos' && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 glass-strong rounded-full px-3.5 py-1 text-xs font-medium pointer-events-none">
+          {scrollDate}
+        </div>
+      )}
+
+      {/* Mobile Floating Bottom Glass Navigation — Plain Buttons */}
       <nav className="sm:hidden fixed bottom-4 inset-x-4 z-30">
-        <div className="glass-strong rounded-2xl px-2 py-2 flex items-center justify-around text-xs">
+        <div className="glass-strong rounded-2xl px-4 py-2.5 flex items-center justify-around text-xs">
           {(
             [
               ['photos', 'Photos', ImageIcon],
@@ -453,11 +650,7 @@ function LumaApp() {
               <button
                 key={key}
                 onClick={() => setTab(key)}
-                className="px-4 py-2 rounded-xl font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
-                style={{
-                  background: active ? 'var(--pill-active)' : 'transparent',
-                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                }}
+                className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}
               >
                 <Icon className="w-4 h-4" />
                 <span>{label}</span>
@@ -487,7 +680,7 @@ function LumaApp() {
       {uploadPct !== null && (
         <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-strong rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs">
           <span>Uploading...</span>
-          <div className="w-28 h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--pill-active)' }}>
+          <div className="w-28 h-1.5 overflow-hidden" style={{ background: 'var(--pill-active)' }}>
             <div className="h-full transition-all" style={{ width: `${uploadPct}%`, background: 'var(--accent)' }} />
           </div>
           <span className="font-mono">{uploadPct}%</span>
@@ -529,10 +722,12 @@ function LumaApp() {
         />
       )}
 
-      {/* Settings / Connect Modal */}
+      {/* Settings / Theme / Connect Modal */}
       {showSettings && (
         <SettingsModal
           status={status}
+          theme={theme}
+          onThemeChange={setTheme}
           onClose={() => setShowSettings(false)}
           onLibraryChanged={() => {
             loadStatus()

@@ -115,20 +115,17 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
 
   if (activeAlbum) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => setActiveAlbum(null)}
-              className="glass w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer hover:opacity-85"
-            >
+            <button onClick={() => setActiveAlbum(null)} className="btn-plain p-1">
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold tracking-tight">{activeAlbum.name}</h2>
                 {activeAlbum.isLocked && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full" style={{ background: 'var(--pill-active)' }}>
+                  <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                     🔓 Unlocked
                   </span>
                 )}
@@ -141,32 +138,19 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => onUploadToAlbum(activeAlbum.id)}
-              className="glass px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
+          <div className="flex items-center gap-4 text-xs">
+            <button onClick={() => onUploadToAlbum(activeAlbum.id)} className="btn-plain btn-accent py-1 inline-flex items-center gap-1.5">
               <Upload className="w-3.5 h-3.5" /> Add Media
             </button>
-            <button
-              onClick={() => shareAlbum(activeAlbum)}
-              className="glass px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
+            <button onClick={() => shareAlbum(activeAlbum)} className="btn-plain py-1 inline-flex items-center gap-1.5">
               <Share2 className="w-3.5 h-3.5" /> Share
             </button>
             {activeAlbum.isLocked && (
-              <button
-                onClick={() => lockNow(activeAlbum)}
-                className="glass px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              >
+              <button onClick={() => lockNow(activeAlbum)} className="btn-plain py-1 inline-flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5" /> Lock Now
               </button>
             )}
-            <button
-              onClick={() => deleteAlbum(activeAlbum)}
-              className="glass w-9 h-9 rounded-xl flex items-center justify-center text-rose-400 cursor-pointer"
-              title="Delete album"
-            >
+            <button onClick={() => deleteAlbum(activeAlbum)} className="btn-plain btn-danger p-1" title="Delete album">
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
@@ -181,21 +165,12 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-[3px]">
             {albumAssets.map((a, idx) => (
-              <div
-                key={a.id}
-                onClick={() => onOpenAsset(albumAssets, idx)}
-                className="photo-tile aspect-[4/3] cursor-pointer"
-              >
-                <img
-                  src={`/api/assets/${a.id}/thumb`}
-                  alt={a.origName}
-                  loading="lazy"
-                  className="w-full h-full object-cover"
-                />
+              <div key={a.id} onClick={() => onOpenAsset(albumAssets, idx)} className="dense-tile">
+                <img src={`/api/assets/${a.id}/thumb?size=sm`} alt={a.origName} loading="lazy" decoding="async" />
                 {a.kind === 'video' && (
-                  <div className="absolute bottom-2.5 right-2.5 glass px-2 py-0.5 rounded-lg text-[11px] font-mono">
+                  <div className="absolute bottom-1 right-1 bg-black/55 text-white px-1.5 py-0.5 text-[10px] font-mono">
                     ▶ {formatDuration(a.durationSec)}
                   </div>
                 )}
@@ -208,7 +183,7 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold tracking-tight">Albums</h2>
@@ -216,11 +191,7 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
             Organize collections, share public links, or lock private albums with a password.
           </p>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-        >
+        <button onClick={() => setShowCreate(true)} className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5">
           <Plus className="w-3.5 h-3.5" /> New Album
         </button>
       </div>
@@ -255,12 +226,7 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
                       <span className="text-[11px] font-medium">Password Protected</span>
                     </div>
                   ) : al.coverAssetId ? (
-                    <img
-                      src={`/api/assets/${al.coverAssetId}/thumb`}
-                      alt={al.name}
-                      loading="lazy"
-                      className="w-full h-full object-cover"
-                    />
+                    <img src={`/api/assets/${al.coverAssetId}/thumb`} alt={al.name} loading="lazy" className="w-full h-full object-cover" />
                   ) : (
                     <FolderOpen className="w-7 h-7 opacity-40" />
                   )}
@@ -274,7 +240,7 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
                     </div>
                   </div>
                   {al.isLocked && (
-                    <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-lg" style={{ background: 'var(--pill-active)' }}>
+                    <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                       {lockedClosed ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                       {lockedClosed ? 'Locked' : 'Open'}
                     </span>
@@ -292,7 +258,7 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
           <form onSubmit={handleCreate} className="glass-strong rounded-3xl p-6 w-full max-w-sm space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">Create Album</h3>
-              <button type="button" onClick={() => setShowCreate(false)} className="opacity-70 hover:opacity-100 cursor-pointer">
+              <button type="button" onClick={() => setShowCreate(false)} className="btn-plain p-1">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -326,25 +292,21 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
                 />
                 {password && (
                   <label className="flex items-center gap-2 text-xs cursor-pointer select-none" style={{ color: 'var(--text-secondary)' }}>
-                    <input
-                      type="checkbox"
-                      checked={hideFromTimeline}
-                      onChange={(e) => setHideFromTimeline(e.target.checked)}
-                      className="rounded"
-                    />
-                    Hide items from main Photos timeline while locked
+                    <input type="checkbox" checked={hideFromTimeline} onChange={(e) => setHideFromTimeline(e.target.checked)} />
+                    Hide items from main Photos gallery while locked
                   </label>
                 )}
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl text-xs font-medium cursor-pointer"
-              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-            >
-              Create Album
-            </button>
+            <div className="flex justify-end gap-4 pt-1 text-xs">
+              <button type="button" onClick={() => setShowCreate(false)} className="btn-plain py-1">
+                Cancel
+              </button>
+              <button type="submit" className="btn-plain btn-accent py-1">
+                Create Album
+              </button>
+            </div>
           </form>
         </div>
       )}
@@ -358,7 +320,7 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
                 <Lock className="w-4 h-4" />
                 <span>Unlock "{unlockTarget.name}"</span>
               </div>
-              <button type="button" onClick={() => setUnlockTarget(null)} className="opacity-70 cursor-pointer">
+              <button type="button" onClick={() => setUnlockTarget(null)} className="btn-plain p-1">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -372,13 +334,14 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
               className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
             />
             {unlockErr && <div className="text-xs text-rose-400">{unlockErr}</div>}
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl text-xs font-medium cursor-pointer"
-              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-            >
-              Unlock
-            </button>
+            <div className="flex justify-end gap-4 text-xs">
+              <button type="button" onClick={() => setUnlockTarget(null)} className="btn-plain py-1">
+                Cancel
+              </button>
+              <button type="submit" className="btn-plain btn-accent py-1">
+                Unlock
+              </button>
+            </div>
           </form>
         </div>
       )}

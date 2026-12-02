@@ -24,6 +24,7 @@ export interface Asset {
   height: number
   durationSec: number
   takenAt: string
+  createdAt: string
   dateGroup: string // MM/DD/YYYY
   cameraModel: string
   exif: Record<string, unknown>
@@ -85,12 +86,13 @@ export const api = {
     req<{ ok: boolean }>('/api/login', { method: 'POST', body: JSON.stringify({ password }) }),
   logout: () => req<{ ok: boolean }>('/api/logout', { method: 'POST' }),
 
-  listAssets: (params: { kind?: string; q?: string; favorite?: boolean; tag?: string } = {}) => {
+  listAssets: (params: { kind?: string; q?: string; favorite?: boolean; tag?: string; sort?: string } = {}) => {
     const sp = new URLSearchParams()
     if (params.kind) sp.set('kind', params.kind)
     if (params.q) sp.set('q', params.q)
     if (params.favorite) sp.set('favorite', '1')
     if (params.tag) sp.set('tag', params.tag)
+    if (params.sort) sp.set('sort', params.sort)
     return req<{ assets: Asset[] }>(`/api/assets?${sp.toString()}`)
   },
   patchAsset: (id: string, body: { isFavorite?: boolean; tags?: string[] }) =>

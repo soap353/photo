@@ -92,19 +92,25 @@ func (p *ThumbPool) worker() {
 }
 
 func (p *ThumbPool) process(job ThumbJob) error {
-	// shortcut: JPEG thumbnails avoid CGO WebP encoder dependencies while staying fast and tiny (~25KB each).
+	// shortcut: JPEG thumbnails avoid CGO WebP encoder dependencies while staying fast and tiny (~5KB sm, ~25KB md).
 	outPath := filepath.Join(p.thumbDir, job.SHA256+".jpg")
+	smPath := filepath.Join(p.thumbDir, job.SHA256+"_sm.jpg")
 	if _, err := os.Stat(outPath); err == nil {
+		if _, err2 := os.Stat(smPath); err2 != nil {
+			_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
+		}
 		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ? WHERE id = ?`, outPath, job.AssetID)
 		return err
 	}
 
 	switch job.Kind {
 	case "image":
-		w, h, err := generateImageThumb(job.StoragePath, outPath, job.Orientation, 640)
+		w, h, err := generateImageThumb(job.StoragePath, outPath, job.Orientation, 640, 82)
 		if err != nil {
 			return err
 		}
+		// Generate ultra-light 160px tile thumbnail from the already-oriented 640px thumb (fast, tiny RAM)
+		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
 		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ?, width = COALESCE(NULLIF(width, 0), ?), height = COALESCE(NULLIF(height, 0), ?) WHERE id = ?`, outPath, w, h, job.AssetID)
 		return err
 
@@ -138,6 +144,7 @@ func (p *ThumbPool) process(job ThumbJob) error {
 				return fmt.Errorf("ffmpeg thumb: %w", err2)
 			}
 		}
+		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
 		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, duration_sec = ? WHERE id = ?`, outPath, dur, job.AssetID)
 		return err
 	}
@@ -163,7 +170,7 @@ func (p *ThumbPool) probeDuration(path string) float64 {
 	return f
 }
 
-func generateImageThumb(srcPath, dstPath string, orientation, maxDim int) (int, int, error) {
+func generateImageThumb(srcPath, dstPath string, orientation, maxDim, quality int) (int, int, error) {
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return 0, 0, err
@@ -200,7 +207,7 @@ func generateImageThumb(srcPath, dstPath string, orientation, maxDim int) (int, 
 	if err != nil {
 		return origW, origH, err
 	}
-	if err := jpeg.Encode(out, dst, &jpeg.Options{Quality: 82}); err != nil {
+	if err := jpeg.Encode(out, dst, &jpeg.Options{Quality: quality}); err != nil {
 		out.Close()
 		_ = os.Remove(tmpPath)
 		return origW, origH, err

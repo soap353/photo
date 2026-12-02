@@ -57,36 +57,22 @@ export function AuthGate({ isSetup, onSuccess }: Props) {
 
         <form onSubmit={submit} className="space-y-4">
           {!isSetup && (
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="flex items-center gap-6 text-xs">
               <button
                 type="button"
                 onClick={() => setMode('password')}
-                className="p-3 rounded-2xl text-left border transition cursor-pointer"
-                style={{
-                  background: mode === 'password' ? 'var(--pill-active)' : 'transparent',
-                  borderColor: mode === 'password' ? 'var(--accent)' : 'var(--glass-border)',
-                }}
+                className={`btn-plain py-1 inline-flex items-center gap-1.5 ${mode === 'password' ? 'btn-tab-active' : ''}`}
               >
-                <Lock className="w-4 h-4 mb-1.5" style={{ color: 'var(--accent)' }} />
-                <div className="text-xs font-medium">Passcode Login</div>
-                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  Protect your library
-                </div>
+                <Lock className="w-3.5 h-3.5" />
+                <span>Passcode Login</span>
               </button>
               <button
                 type="button"
                 onClick={() => setMode('none')}
-                className="p-3 rounded-2xl text-left border transition cursor-pointer"
-                style={{
-                  background: mode === 'none' ? 'var(--pill-active)' : 'transparent',
-                  borderColor: mode === 'none' ? 'var(--accent)' : 'var(--glass-border)',
-                }}
+                className={`btn-plain py-1 inline-flex items-center gap-1.5 ${mode === 'none' ? 'btn-tab-active' : ''}`}
               >
-                <ShieldOff className="w-4 h-4 mb-1.5" style={{ color: 'var(--text-secondary)' }} />
-                <div className="text-xs font-medium">Trusted LAN</div>
-                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  No master login
-                </div>
+                <ShieldOff className="w-3.5 h-3.5" />
+                <span>Trusted LAN</span>
               </button>
             </div>
           )}
@@ -124,14 +110,11 @@ export function AuthGate({ isSetup, onSuccess }: Props) {
 
           {error && <div className="text-xs text-rose-400 px-1">{error}</div>}
 
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full py-3 rounded-2xl text-sm font-medium transition cursor-pointer disabled:opacity-50"
-            style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-          >
-            {busy ? 'Please wait...' : isSetup ? 'Unlock Luma' : 'Start Luma'}
-          </button>
+          <div className="flex justify-end pt-1">
+            <button type="submit" disabled={busy} className="btn-plain btn-accent py-1.5 text-sm">
+              {busy ? 'Please wait...' : isSetup ? 'Unlock Luma' : 'Start Luma'}
+            </button>
+          </div>
         </form>
       </div>
     </div>

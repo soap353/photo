@@ -54,10 +54,7 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
             Documents, audio, archives, and any non-media file stored in MM/DD/YYYY folders.
           </p>
         </div>
-        <button
-          onClick={onUploadClick}
-          className="glass px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90"
-        >
+        <button onClick={onUploadClick} className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5">
           <Upload className="w-3.5 h-3.5" />
           Upload Files
         </button>
@@ -96,35 +93,19 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-3 shrink-0">
                   {canPreview(f) && (
-                    <button
-                      onClick={() => setPreview(f)}
-                      title="Preview"
-                      className="w-8 h-8 rounded-xl flex items-center justify-center hover:bg-white/10 cursor-pointer"
-                    >
+                    <button onClick={() => setPreview(f)} title="Preview" className="btn-plain p-1">
                       <Eye className="w-4 h-4" />
                     </button>
                   )}
-                  <button
-                    onClick={() => shareFile(f)}
-                    title="Share link"
-                    className="w-8 h-8 rounded-xl flex items-center justify-center hover:bg-white/10 cursor-pointer"
-                  >
+                  <button onClick={() => shareFile(f)} title="Share link" className="btn-plain p-1">
                     <Share2 className="w-4 h-4" />
                   </button>
-                  <a
-                    href={`/api/assets/${f.id}/file?download=1`}
-                    title="Download"
-                    className="w-8 h-8 rounded-xl flex items-center justify-center hover:bg-white/10"
-                  >
+                  <a href={`/api/assets/${f.id}/file?download=1`} title="Download" className="btn-plain p-1 inline-flex">
                     <Download className="w-4 h-4" />
                   </a>
-                  <button
-                    onClick={() => removeFile(f)}
-                    title="Delete"
-                    className="w-8 h-8 rounded-xl flex items-center justify-center hover:bg-rose-500/20 text-rose-400 cursor-pointer"
-                  >
+                  <button onClick={() => removeFile(f)} title="Delete" className="btn-plain btn-danger p-1">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
@@ -134,27 +115,19 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
         </div>
       )}
 
-      {/* Inline File Preview Modal */}
       {preview && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}
-        >
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
           <div className="glass-strong rounded-3xl p-5 w-full max-w-3xl max-h-[85vh] flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold truncate">{preview.origName}</span>
-              <button onClick={() => setPreview(null)} className="w-8 h-8 rounded-xl flex items-center justify-center hover:bg-white/10 cursor-pointer">
+              <button onClick={() => setPreview(null)} className="btn-plain p-1">
                 <X className="w-4 h-4" />
               </button>
             </div>
             {preview.mime.startsWith('audio/') ? (
               <audio src={`/api/assets/${preview.id}/file`} controls autoPlay className="w-full my-6" />
             ) : (
-              <iframe
-                src={`/api/assets/${preview.id}/file`}
-                title={preview.origName}
-                className="w-full h-[65vh] rounded-2xl bg-white"
-              />
+              <iframe src={`/api/assets/${preview.id}/file`} title={preview.origName} className="w-full h-[65vh] rounded-2xl bg-white" />
             )}
           </div>
         </div>

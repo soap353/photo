@@ -53,13 +53,11 @@ export function PublicShareView({ token }: { token: string }) {
             className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
           />
           {error && <div className="text-xs text-rose-400">{error}</div>}
-          <button
-            type="submit"
-            className="w-full py-2.5 rounded-xl text-xs font-medium cursor-pointer"
-            style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-          >
-            View Share
-          </button>
+          <div className="flex justify-end">
+            <button type="submit" className="btn-plain btn-accent py-1 text-xs">
+              View Share
+            </button>
+          </div>
         </form>
       </div>
     )
