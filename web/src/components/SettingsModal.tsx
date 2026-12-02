@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 import {
   Copy,
+  FolderOpen,
   FolderPlus,
   HardDrive,
   Link2,
@@ -111,6 +112,20 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
       onToast(authModeInput === 'none' ? 'Switched to Trusted LAN mode' : 'Master passcode updated')
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Auth update failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function browseFolder(title: string, onPicked: (path: string) => void) {
+    setBusy(true)
+    try {
+      const res = await api.pickFolder(title)
+      if (!res.cancelled && res.path) {
+        onPicked(res.path)
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Folder picker unavailable — type path manually')
     } finally {
       setBusy(false)
     }
@@ -296,13 +311,15 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
                     </label>
 
                     <label className="space-y-1">
-                      <span style={{ color: 'var(--text-secondary)' }}>Upload Batch Concurrency ({cfg.uploadConcurrency})</span>
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        Upload Batch Size ({cfg.uploadConcurrency === 0 ? 'Unlimited' : cfg.uploadConcurrency})
+                      </span>
                       <input
                         type="range"
-                        min={1}
+                        min={0}
                         max={8}
                         value={cfg.uploadConcurrency}
-                        onChange={(e) => savePatch({ uploadConcurrency: Number(e.target.value) }, 'Upload concurrency updated')}
+                        onChange={(e) => savePatch({ uploadConcurrency: Number(e.target.value) }, 'Upload batch size updated')}
                         className="w-full accent-[var(--accent)]"
                       />
                     </label>
@@ -418,19 +435,32 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
                 <p style={{ color: 'var(--text-secondary)' }}>
                   Choose the exact folder on this computer/drive where uploaded photos, videos, and files are stored.
                 </p>
-                <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                   <input
                     value={storageDir}
                     onChange={(e) => setStorageDir(e.target.value)}
                     placeholder="e.g. D:\LumaLibrary or /mnt/drive1/luma"
-                    className="glass-input flex-1 px-3 py-2 rounded-xl text-xs outline-none"
+                    className="glass-input flex-1 px-3 py-2 text-xs outline-none"
                   />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      browseFolder('Select Primary Storage Folder', (p) => {
+                        setStorageDir(p)
+                        savePatch({ storageDir: p }, 'Primary storage folder updated')
+                      })
+                    }
+                    className="btn-plain py-2 px-1 inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Browse
+                  </button>
                   <button
                     disabled={busy}
                     onClick={() => savePatch({ storageDir }, 'Primary storage folder updated')}
                     className="btn-plain btn-accent py-2 px-1"
                   >
-                    Save Folder
+                    Save
                   </button>
                 </div>
               </section>
@@ -452,19 +482,32 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
                 <p style={{ color: 'var(--text-secondary)' }}>
                   Automatically store a duplicate copy of every uploaded file on a second drive. If unplugged, uploads still succeed and can catch up via Sync Mirror.
                 </p>
-                <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                   <input
                     value={mirrorDir}
                     onChange={(e) => setMirrorDir(e.target.value)}
                     placeholder="Leave blank to disable (e.g. E:\LumaMirror or /mnt/backup)"
-                    className="glass-input flex-1 px-3 py-2 rounded-xl text-xs outline-none"
+                    className="glass-input flex-1 px-3 py-2 text-xs outline-none"
                   />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      browseFolder('Select RAID-1 Mirror Drive Folder', (p) => {
+                        setMirrorDir(p)
+                        savePatch({ mirrorDir: p }, 'RAID-1 mirror path saved')
+                      })
+                    }
+                    className="btn-plain py-2 px-1 inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Browse
+                  </button>
                   <button
                     disabled={busy}
                     onClick={() => savePatch({ mirrorDir }, mirrorDir ? 'RAID-1 mirror path saved' : 'RAID-1 mirroring disabled')}
                     className="btn-plain btn-accent py-2 px-1"
                   >
-                    Save Mirror
+                    Save
                   </button>
                 </div>
                 {cfg?.mirrorDir && (
@@ -482,18 +525,26 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
                   <FolderPlus className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                   <span>Watched External Folders (Read-Only)</span>
                 </div>
-                <form onSubmit={addFolder} className="flex flex-col sm:flex-row gap-2">
+                <form onSubmit={addFolder} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                   <input
                     value={extPath}
                     onChange={(e) => setExtPath(e.target.value)}
                     placeholder="Existing folder path to index in-place"
-                    className="glass-input flex-1 px-3 py-2 rounded-xl text-xs outline-none"
+                    className="glass-input flex-1 px-3 py-2 text-xs outline-none"
                   />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => browseFolder('Select Watched External Folder', (p) => setExtPath(p))}
+                    className="btn-plain py-2 px-1 inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Browse
+                  </button>
                   <input
                     value={extLabel}
                     onChange={(e) => setExtLabel(e.target.value)}
                     placeholder="Label"
-                    className="glass-input sm:w-28 px-3 py-2 rounded-xl text-xs outline-none"
+                    className="glass-input sm:w-24 px-3 py-2 text-xs outline-none"
                   />
                   <button type="submit" disabled={busy} className="btn-plain btn-accent py-2 px-1">
                     Add

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -214,10 +215,12 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 type AssetDTO struct {
 	ID               string         `json:"id"`
+	SHA256           string         `json:"sha256"`
 	Kind             string         `json:"kind"`
 	OrigName         string         `json:"origName"`
 	Mime             string         `json:"mime"`
 	SizeBytes        int64          `json:"sizeBytes"`
+	StoragePath      string         `json:"storagePath"`
 	HasThumb         bool           `json:"hasThumb"`
 	HasSprite        bool           `json:"hasSprite"`
 	LiveVideoID      string         `json:"liveVideoId,omitempty"`
@@ -233,6 +236,8 @@ type AssetDTO struct {
 	ExternalFolderID string         `json:"externalFolderId,omitempty"`
 	Tags             []string       `json:"tags"`
 }
+
+const assetColsA = `a.id, a.sha256, a.kind, a.orig_name, a.mime, a.size_bytes, a.storage_path, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')`
 
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -315,8 +320,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		orderBy = "a.size_bytes ASC"
 	}
 
-	sqlQuery := `SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
-		FROM assets a`
+	sqlQuery := `SELECT ` + assetColsA + ` FROM assets a`
 	if len(where) > 0 {
 		sqlQuery += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -344,8 +348,11 @@ func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
 		var thumbPath, spritePath, exifStr string
 		var takenAt, createdAt time.Time
 		var isFav int
-		if err := rows.Scan(&a.ID, &a.Kind, &a.OrigName, &a.Mime, &a.SizeBytes, &thumbPath, &spritePath, &a.LiveVideoID, &a.Width, &a.Height, &a.DurationSec, &takenAt, &createdAt, &a.CameraModel, &exifStr, &isFav, &a.ExternalFolderID); err != nil {
+		if err := rows.Scan(&a.ID, &a.SHA256, &a.Kind, &a.OrigName, &a.Mime, &a.SizeBytes, &a.StoragePath, &thumbPath, &spritePath, &a.LiveVideoID, &a.Width, &a.Height, &a.DurationSec, &takenAt, &createdAt, &a.CameraModel, &exifStr, &isFav, &a.ExternalFolderID); err != nil {
 			continue
+		}
+		if idx := strings.Index(a.SHA256, ":"); idx > 0 {
+			a.SHA256 = a.SHA256[:idx]
 		}
 		a.HasThumb = thumbPath != ""
 		a.HasSprite = spritePath != ""
@@ -390,16 +397,24 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	albumID := strings.TrimSpace(r.URL.Query().Get("album_id"))
 	results := []*media.IngestResult{}
 
+	var pendingLastMod time.Time
 	for {
 		part, err := mr.NextPart()
 		if err != nil {
 			break
 		}
 		if part.FileName() == "" {
+			if part.FormName() == "lastModified" {
+				b, _ := io.ReadAll(io.LimitReader(part, 32))
+				if ms, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && ms > 0 {
+					pendingLastMod = time.UnixMilli(ms).UTC()
+				}
+			}
 			part.Close()
 			continue
 		}
-		res, err := s.ingestor.SaveUpload(part, part.FileName())
+		res, err := s.ingestor.SaveUpload(part, part.FileName(), pendingLastMod)
+		pendingLastMod = time.Time{}
 		part.Close()
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
@@ -419,7 +434,7 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "album_locked")
 		return
 	}
-	assets, err := s.queryAssets(`SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '') FROM assets WHERE id = ? AND deleted_at IS NULL`, id)
+	assets, err := s.queryAssets(`SELECT `+assetColsA+` FROM assets a WHERE a.id = ? AND a.deleted_at IS NULL`, id)
 	if err != nil || len(assets) == 0 {
 		writeErr(w, http.StatusNotFound, "asset not found")
 		return
@@ -768,7 +783,7 @@ func (s *Server) handleAlbumAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assets, err := s.queryAssets(`
-		SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+		SELECT `+assetColsA+`
 		FROM assets a
 		JOIN album_assets aa ON aa.asset_id = a.id
 		WHERE aa.album_id = ? AND a.deleted_at IS NULL
@@ -942,12 +957,12 @@ func (s *Server) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 	if ttype == "album" {
 		_ = s.db.QueryRow(`SELECT name FROM albums WHERE id = ?`, tid).Scan(&title)
 		assets, _ = s.queryAssets(`
-			SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+			SELECT `+assetColsA+`
 			FROM assets a JOIN album_assets aa ON aa.asset_id = a.id WHERE aa.album_id = ? AND a.deleted_at IS NULL ORDER BY a.taken_at DESC`, tid)
 	} else {
 		assets, _ = s.queryAssets(`
-			SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
-			FROM assets WHERE id = ? AND deleted_at IS NULL`, tid)
+			SELECT `+assetColsA+`
+			FROM assets a WHERE a.id = ? AND a.deleted_at IS NULL`, tid)
 		if len(assets) > 0 {
 			title = assets[0].OrigName
 		}

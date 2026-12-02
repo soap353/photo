@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -11,11 +12,13 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/rwcarlsen/goexif/exif"
+	"github.com/rwcarlsen/goexif/tiff"
 	"github.com/soap353/photo/internal/auth"
 	"github.com/soap353/photo/internal/db"
 )
@@ -47,9 +50,9 @@ func (in *Ingestor) MirrorDir() string {
 	return strings.TrimSpace(db.GetSetting(in.db, "mirror_dir", ""))
 }
 
-// SaveUpload streams r to a temp file, hashes SHA-256 for optional deduplication, extracts EXIF,
+// SaveUpload streams r to a temp file, hashes SHA-256 for optional deduplication, extracts full metadata,
 // stores in the configured primary folder (<MM/DD/YYYY> or <YYYY/MM>), and mirrors to RAID-1 drive if enabled.
-func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, error) {
+func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...time.Time) (*IngestResult, error) {
 	origName = sanitizeFilename(origName)
 	tmpFile, err := os.CreateTemp(filepath.Join(in.dataDir, "tmp"), "up-*")
 	if err != nil {
@@ -91,9 +94,16 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 	kind := classifyKind(mimeType, origName)
 
 	takenAt := time.Now().UTC()
+	var origMod time.Time
+	if len(clientLastMod) > 0 && !clientLastMod[0].IsZero() {
+		origMod = clientLastMod[0].UTC()
+		takenAt = origMod
+	}
 	var cameraModel string
 	exifMap := map[string]any{}
 	orientation := 1
+	var probeW, probeH int
+	var probeDur float64
 
 	if kind == "image" {
 		t, cam, orient, meta := extractEXIF(tmpPath)
@@ -103,6 +113,21 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 		cameraModel = cam
 		orientation = orient
 		exifMap = meta
+	} else if kind == "video" || strings.HasPrefix(mimeType, "audio/") {
+		t, w, h, dur, meta := extractFFprobeMeta(tmpPath)
+		if !t.IsZero() {
+			takenAt = t
+		}
+		probeW, probeH, probeDur = w, h, dur
+		exifMap = meta
+	}
+
+	// Retain universal file metadata for every file type
+	exifMap["mime"] = mimeType
+	exifMap["extension"] = strings.ToLower(filepath.Ext(origName))
+	exifMap["sizeBytes"] = n
+	if !origMod.IsZero() {
+		exifMap["fileModifiedAt"] = origMod.Format(time.RFC3339)
 	}
 
 	// Managed storage layout: MM/DD/YYYY (default) or YYYY/MM
@@ -124,13 +149,18 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 		return nil, fmt.Errorf("move to library: %w", err)
 	}
 	cleanupTmp = false
+	if !origMod.IsZero() {
+		_ = os.Chtimes(destPath, origMod, origMod)
+	}
 
 	// Optional RAID-1 Mirroring: copy to secondary drive in real time if mounted; non-fatal if disconnected.
 	if mDir := in.MirrorDir(); mDir != "" {
 		if info, err := os.Stat(mDir); err == nil && info.IsDir() {
 			mirrorDest := filepath.Join(mDir, relDir, filepath.Base(destPath))
 			_ = os.MkdirAll(filepath.Dir(mirrorDest), 0o755)
-			_ = copyFile(destPath, mirrorDest)
+			if copyFile(destPath, mirrorDest) == nil && !origMod.IsZero() {
+				_ = os.Chtimes(mirrorDest, origMod, origMod)
+			}
 		}
 	}
 
@@ -145,9 +175,9 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 	exifBytes, _ := json.Marshal(exifMap)
 
 	_, err = in.db.Exec(`
-		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, taken_at, camera_model, exif_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, dbHash, kind, origName, mimeType, n, destPath, takenAt, cameraModel, string(exifBytes),
+		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, width, height, duration_sec, taken_at, camera_model, exif_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, dbHash, kind, origName, mimeType, n, destPath, probeW, probeH, probeDur, takenAt, cameraModel, string(exifBytes),
 	)
 	if err != nil {
 		_ = os.Remove(destPath)
@@ -509,7 +539,109 @@ func extractEXIF(path string) (time.Time, string, int, map[string]any) {
 		meta["lat"] = lat
 		meta["lon"] = lon
 	}
+
+	// Walk and retain ALL remaining EXIF tags
+	_ = x.Walk(exifWalker(func(name exif.FieldName, tag *tiff.Tag) error {
+		key := string(name)
+		if _, exists := meta[key]; exists {
+			return nil
+		}
+		val := strings.TrimSpace(strings.Trim(tag.String(), `"`))
+		if val != "" && len(val) <= 200 {
+			meta[key] = val
+		}
+		return nil
+	}))
 	return taken, camera, orient, meta
+}
+
+type exifWalker func(name exif.FieldName, tag *tiff.Tag) error
+
+func (f exifWalker) Walk(name exif.FieldName, tag *tiff.Tag) error {
+	return f(name, tag)
+}
+
+func extractFFprobeMeta(path string) (time.Time, int, int, float64, map[string]any) {
+	meta := map[string]any{}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		return time.Time{}, 0, 0, 0, meta
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, ffprobe,
+		"-v", "quiet",
+		"-print_format", "json",
+		"-show_format",
+		"-show_streams",
+		path,
+	).Output()
+	if err != nil {
+		return time.Time{}, 0, 0, 0, meta
+	}
+	var parsed struct {
+		Format struct {
+			FormatLongName string            `json:"format_long_name"`
+			Duration       string            `json:"duration"`
+			BitRate        string            `json:"bit_rate"`
+			Tags           map[string]string `json:"tags"`
+		} `json:"format"`
+		Streams []struct {
+			CodecType  string `json:"codec_type"`
+			CodecName  string `json:"codec_name"`
+			Width      int    `json:"width"`
+			Height     int    `json:"height"`
+			RFrameRate string `json:"r_frame_rate"`
+			SampleRate string `json:"sample_rate"`
+			Channels   int    `json:"channels"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return time.Time{}, 0, 0, 0, meta
+	}
+	if parsed.Format.FormatLongName != "" {
+		meta["container"] = parsed.Format.FormatLongName
+	}
+	if parsed.Format.BitRate != "" {
+		meta["bitRate"] = parsed.Format.BitRate
+	}
+	var dur float64
+	_, _ = fmt.Sscanf(parsed.Format.Duration, "%f", &dur)
+	var taken time.Time
+	for k, v := range parsed.Format.Tags {
+		if v != "" && len(v) <= 200 {
+			meta["tag."+k] = v
+		}
+		if strings.EqualFold(k, "creation_time") && taken.IsZero() {
+			if t, err := time.Parse(time.RFC3339, v); err == nil {
+				taken = t.UTC()
+			}
+		}
+	}
+	var w, h int
+	for _, st := range parsed.Streams {
+		if st.CodecType == "video" && w == 0 {
+			w, h = st.Width, st.Height
+			if st.CodecName != "" {
+				meta["videoCodec"] = st.CodecName
+			}
+			if st.RFrameRate != "" {
+				meta["frameRate"] = st.RFrameRate
+			}
+		}
+		if st.CodecType == "audio" {
+			if st.CodecName != "" {
+				meta["audioCodec"] = st.CodecName
+			}
+			if st.SampleRate != "" {
+				meta["audioSampleRate"] = st.SampleRate + " Hz"
+			}
+			if st.Channels > 0 {
+				meta["audioChannels"] = st.Channels
+			}
+		}
+	}
+	return taken, w, h, dur, meta
 }
 
 func max64(a, b int64) int64 {

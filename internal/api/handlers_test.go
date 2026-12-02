@@ -377,4 +377,29 @@ func TestCustomStorageRAIDMirrorAndTrash(t *testing.T) {
 	if zipRR.Code != http.StatusOK || zipRR.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("batch zip failed: %d %s", zipRR.Code, zipRR.Header().Get("Content-Type"))
 	}
+
+	// Verify uploadConcurrency=0 (Unlimited) persists and asset metadata includes sha256 + storagePath + exif
+	u0Req := httptest.NewRequest(http.MethodPatch, "/api/settings", strings.NewReader(`{"uploadConcurrency":0}`))
+	u0RR := httptest.NewRecorder()
+	h.ServeHTTP(u0RR, u0Req)
+	var sOut struct {
+		UploadConcurrency int `json:"uploadConcurrency"`
+	}
+	_ = json.Unmarshal(u0RR.Body.Bytes(), &sOut)
+	if sOut.UploadConcurrency != 0 {
+		t.Fatalf("expected uploadConcurrency 0 (unlimited), got %d", sOut.UploadConcurrency)
+	}
+
+	metaReq := httptest.NewRequest(http.MethodGet, "/api/assets/"+id, nil)
+	metaRR := httptest.NewRecorder()
+	h.ServeHTTP(metaRR, metaReq)
+	var aOut struct {
+		SHA256      string         `json:"sha256"`
+		StoragePath string         `json:"storagePath"`
+		Exif        map[string]any `json:"exif"`
+	}
+	_ = json.Unmarshal(metaRR.Body.Bytes(), &aOut)
+	if aOut.SHA256 == "" || aOut.StoragePath == "" || aOut.Exif["mime"] == nil {
+		t.Fatalf("expected full metadata (sha256, storagePath, exif.mime), got %+v", aOut)
+	}
 }

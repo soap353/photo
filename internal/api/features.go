@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +40,7 @@ func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/settings/thumbs/regenerate", s.requireAuth(s.handleRegenerateThumbs))
 	mux.HandleFunc("POST /api/settings/thumbs/clear", s.requireAuth(s.handleClearThumbs))
 	mux.HandleFunc("GET /api/settings/disk", s.requireAuth(s.handleDiskStats))
+	mux.HandleFunc("POST /api/system/pick-folder", s.requireAuth(s.handlePickFolder))
 }
 
 func (s *Server) handleServeSprite(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +195,7 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	curYear := now.Format("2006")
 
 	assets, err := s.queryAssets(`
-		SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+		SELECT `+assetColsA+`
 		FROM assets a
 		WHERE a.deleted_at IS NULL
 		  AND a.kind IN ('image', 'video')
@@ -308,22 +311,22 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 	largest, _ := s.queryAssets(`
-		SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
-		FROM assets WHERE deleted_at IS NULL ORDER BY size_bytes DESC LIMIT 20`)
+		SELECT ` + assetColsA + `
+		FROM assets a WHERE a.deleted_at IS NULL ORDER BY a.size_bytes DESC LIMIT 20`)
 
 	// Near-duplicates: same orig_name (case-insensitive) OR identical non-zero file size
 	nearDupes, _ := s.queryAssets(`
-		SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
-		FROM assets
-		WHERE deleted_at IS NULL AND (
-			LOWER(orig_name) IN (
+		SELECT ` + assetColsA + `
+		FROM assets a
+		WHERE a.deleted_at IS NULL AND (
+			LOWER(a.orig_name) IN (
 				SELECT LOWER(orig_name) FROM assets WHERE deleted_at IS NULL GROUP BY LOWER(orig_name) HAVING COUNT(*) > 1
 			)
-			OR size_bytes IN (
+			OR a.size_bytes IN (
 				SELECT size_bytes FROM assets WHERE deleted_at IS NULL AND size_bytes > 10240 GROUP BY size_bytes HAVING COUNT(*) > 1
 			)
 		)
-		ORDER BY size_bytes DESC, LOWER(orig_name) ASC LIMIT 40`)
+		ORDER BY a.size_bytes DESC, LOWER(a.orig_name) ASC LIMIT 40`)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"largest":        largest,
@@ -412,8 +415,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UploadConcurrency != nil {
 		c := *body.UploadConcurrency
-		if c < 1 {
-			c = 1
+		if c < 0 {
+			c = 0 // 0 = unlimited batch size
 		}
 		if c > 8 {
 			c = 8
@@ -501,4 +504,45 @@ func (s *Server) handleDiskStats(w http.ResponseWriter, r *http.Request) {
 		"trashBytes":  trashBytes,
 		"thumbsBytes": thumbsBytes,
 	})
+}
+
+// handlePickFolder opens a native OS folder selection dialog on the host machine (Windows / Linux).
+func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title string `json:"title"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	title := strings.ReplaceAll(strings.TrimSpace(body.Title), "'", "")
+	if title == "" {
+		title = "Select Folder for Luma"
+	}
+
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		// Native Windows folder picker dialog (topmost so it appears above the browser)
+		script := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '%s'; $d.UseDescriptionForTitle = $true; if ($d.ShowDialog($f) -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }`, title)
+		cmd = exec.Command("powershell", "-NoProfile", "-STA", "-Command", script)
+	case "linux":
+		if p, err := exec.LookPath("zenity"); err == nil {
+			cmd = exec.Command(p, "--file-selection", "--directory", "--title="+title)
+		} else if p, err := exec.LookPath("kdialog"); err == nil {
+			cmd = exec.Command(p, "--getexistingdirectory", ".", "--title", title)
+		} else {
+			writeErr(w, http.StatusNotImplemented, "no native GUI dialog tool (zenity/kdialog) installed; enter path manually")
+			return
+		}
+	default:
+		writeErr(w, http.StatusNotImplemented, "native folder picker not supported on "+runtime.GOOS)
+		return
+	}
+
+	out, err := cmd.Output()
+	selected := strings.TrimSpace(string(out))
+	if err != nil && selected == "" {
+		// User cancelled dialog
+		writeJSON(w, http.StatusOK, map[string]any{"path": "", "cancelled": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": selected, "cancelled": selected == ""})
 }

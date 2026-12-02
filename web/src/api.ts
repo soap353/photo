@@ -15,10 +15,12 @@ export interface StatusResponse {
 
 export interface Asset {
   id: string
+  sha256: string
   kind: 'image' | 'video' | 'file'
   origName: string
   mime: string
   sizeBytes: number
+  storagePath: string
   hasThumb: boolean
   hasSprite?: boolean
   liveVideoId?: string
@@ -158,7 +160,10 @@ export const api = {
   ): Promise<{ uploaded: { id: string; duplicate: boolean; kind: string; origName: string }[] }> => {
     return new Promise((resolve, reject) => {
       const fd = new FormData()
-      for (const f of files) fd.append('files', f)
+      for (const f of files) {
+        if (f.lastModified) fd.append('lastModified', String(f.lastModified))
+        fd.append('files', f)
+      }
       const xhr = new XMLHttpRequest()
       const url = albumId ? `/api/assets/upload?album_id=${encodeURIComponent(albumId)}` : '/api/assets/upload'
       xhr.open('POST', url)
@@ -201,6 +206,11 @@ export const api = {
   regenerateThumbs: () => req<{ queued: number }>('/api/settings/thumbs/regenerate', { method: 'POST' }),
   clearThumbs: () => req<{ removed: number }>('/api/settings/thumbs/clear', { method: 'POST' }),
   diskStats: () => req<DiskStats>('/api/settings/disk'),
+  pickFolder: (title?: string) =>
+    req<{ path: string; cancelled: boolean }>('/api/system/pick-folder', {
+      method: 'POST',
+      body: JSON.stringify({ title: title || 'Select Folder' }),
+    }),
 
   listAlbums: () => req<{ albums: Album[] }>('/api/albums'),
   createAlbum: (body: { name: string; description?: string; password?: string; hideFromTimeline?: boolean }) =>

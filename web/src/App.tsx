@@ -246,7 +246,8 @@ function LumaApp() {
     if (arr.length === 0) return
     setUploadPct(1)
     try {
-      const batchSize = Math.max(1, settings?.uploadConcurrency || 3)
+      const configured = settings?.uploadConcurrency ?? 3
+      const batchSize = configured === 0 ? arr.length : Math.max(1, configured)
       let added = 0
       let dupes = 0
       for (let i = 0; i < arr.length; i += batchSize) {

@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   FolderPlus,
   Heart,
@@ -36,13 +38,22 @@ export function Lightbox({
 }: Props) {
   const asset = assets[index]
   const [showInfo, setShowInfo] = useState(false)
+  const [showAllMeta, setShowAllMeta] = useState(false)
   const [playLive, setPlayLive] = useState(false)
   const [tagInput, setTagInput] = useState('')
   const [showAlbums, setShowAlbums] = useState(false)
   const [touchStartX, setTouchStartX] = useState<number | null>(null)
 
+  // Image scroll-to-zoom & drag-pan state
+  const [zoom, setZoom] = useState(1)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
+
   useEffect(() => {
     setPlayLive(false)
+    setZoom(1)
+    setPan({ x: 0, y: 0 })
+    setShowAllMeta(false)
   }, [index])
 
   useEffect(() => {
@@ -56,6 +67,35 @@ export function Lightbox({
   }, [index, assets.length, onClose, onIndexChange])
 
   if (!asset) return null
+
+  function handleImageWheel(e: React.WheelEvent) {
+    if (asset.kind !== 'image' || playLive) return
+    e.preventDefault()
+    const delta = e.deltaY < 0 ? 0.25 : -0.25
+    setZoom((prev) => {
+      const next = Math.min(5, Math.max(1, Number((prev + delta).toFixed(2))))
+      if (next === 1) setPan({ x: 0, y: 0 })
+      return next
+    })
+  }
+
+  function handleMouseDown(e: React.MouseEvent) {
+    if (zoom <= 1) return
+    e.preventDefault()
+    dragOrigin.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y }
+  }
+
+  function handleMouseMove(e: React.MouseEvent) {
+    if (!dragOrigin.current) return
+    setPan({
+      x: dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
+      y: dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
+    })
+  }
+
+  function handleMouseUp() {
+    dragOrigin.current = null
+  }
 
   async function toggleFavorite() {
     try {
@@ -112,15 +152,17 @@ export function Lightbox({
   }
 
   async function deleteAsset() {
-    if (!confirm(`Delete "${asset.origName}" from Luma?`)) return
+    if (!confirm(`Move "${asset.origName}" to Trash?`)) return
     try {
       await api.deleteAsset(asset.id)
       onAssetDeleted(asset.id)
-      onToast('Deleted')
+      onToast('Moved to Trash')
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Delete failed')
     }
   }
+
+  const metaEntries = Object.entries(asset.exif || {}).sort(([a], [b]) => a.localeCompare(b))
 
   return (
     <div
@@ -128,23 +170,34 @@ export function Lightbox({
       style={{ background: 'var(--backdrop)', backdropFilter: 'blur(24px)' }}
       onTouchStart={(e) => setTouchStartX(e.touches[0].clientX)}
       onTouchEnd={(e) => {
-        if (touchStartX === null) return
+        if (touchStartX === null || zoom > 1) return
         const dx = e.changedTouches[0].clientX - touchStartX
         if (dx < -50 && index < assets.length - 1) onIndexChange(index + 1)
         if (dx > 50 && index > 0) onIndexChange(index - 1)
         setTouchStartX(null)
       }}
     >
-      {/* Top Floating Controls */}
+      {/* Top Controls */}
       <div className="flex items-center justify-between gap-3 p-4 z-10">
-        <div className="glass-strong rounded-2xl px-3.5 py-2 flex items-center gap-2.5 min-w-0">
+        <div className="glass-strong px-3.5 py-2 flex items-center gap-3 min-w-0">
           <span className="text-xs font-medium truncate max-w-[180px] sm:max-w-xs">{asset.origName}</span>
           <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-secondary)' }}>
             {asset.dateGroup}
           </span>
+          {zoom > 1 && (
+            <button
+              onClick={() => {
+                setZoom(1)
+                setPan({ x: 0, y: 0 })
+              }}
+              className="btn-plain btn-accent text-[11px] font-mono"
+            >
+              {Math.round(zoom * 100)}% · Reset
+            </button>
+          )}
         </div>
 
-        <div className="glass-strong rounded-2xl px-3 py-2 flex items-center gap-3.5">
+        <div className="glass-strong px-3 py-2 flex items-center gap-3.5">
           <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
             <Heart
               className="w-4 h-4"
@@ -163,12 +216,12 @@ export function Lightbox({
           </a>
           <button
             onClick={() => setShowInfo((v) => !v)}
-            title="Details & EXIF"
+            title="Details & Metadata"
             className={`btn-plain p-1 ${showInfo ? 'btn-accent' : ''}`}
           >
             <Info className="w-4 h-4" />
           </button>
-          <button onClick={deleteAsset} title="Delete" className="btn-plain btn-danger p-1">
+          <button onClick={deleteAsset} title="Move to Trash" className="btn-plain btn-danger p-1">
             <Trash2 className="w-4 h-4" />
           </button>
           <button onClick={onClose} title="Close (Esc)" className="btn-plain p-1">
@@ -179,7 +232,7 @@ export function Lightbox({
 
       {/* Add-to-Album Popover */}
       {showAlbums && (
-        <div className="absolute right-4 top-20 z-30 glass-strong rounded-2xl p-3 w-64 space-y-1.5">
+        <div className="absolute right-4 top-20 z-30 glass-strong p-3 w-64 space-y-1.5">
           <div className="text-xs font-semibold px-2 py-1">Add to Album</div>
           {albums.length === 0 ? (
             <div className="text-xs px-2 py-2" style={{ color: 'var(--text-secondary)' }}>
@@ -190,7 +243,7 @@ export function Lightbox({
               <button
                 key={al.id}
                 onClick={() => addToAlbum(al.id, al.name)}
-                className="w-full text-left px-3 py-2 rounded-xl text-xs hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                className="btn-plain w-full text-left px-2 py-1.5 text-xs flex items-center justify-between"
               >
                 <span className="truncate">{al.name}</span>
                 {al.isLocked && <span className="text-[10px] opacity-70">🔒</span>}
@@ -200,9 +253,25 @@ export function Lightbox({
         </div>
       )}
 
-      {/* Main Media Stage + Optional Info Drawer */}
+      {/* Main Media Stage + Details Drawer */}
       <div className="flex-1 flex min-h-0 relative px-4 pb-4 gap-4">
-        <div className="flex-1 relative flex items-center justify-center min-w-0">
+        <div
+          className="flex-1 relative flex items-center justify-center min-w-0 overflow-hidden"
+          onWheel={handleImageWheel}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
+          onDoubleClick={() => {
+            if (asset.kind !== 'image') return
+            if (zoom > 1) {
+              setZoom(1)
+              setPan({ x: 0, y: 0 })
+            } else {
+              setZoom(2.5)
+            }
+          }}
+        >
           {index > 0 && (
             <button onClick={() => onIndexChange(index - 1)} className="btn-plain hidden sm:flex absolute left-3 z-10 p-2">
               <ChevronLeft className="w-6 h-6" />
@@ -216,7 +285,7 @@ export function Lightbox({
               controls
               autoPlay
               playsInline
-              className="max-h-full max-w-full rounded-2xl shadow-2xl outline-none"
+              className="max-h-full max-w-full shadow-2xl outline-none"
             />
           ) : playLive && asset.liveVideoId ? (
             <video
@@ -226,7 +295,7 @@ export function Lightbox({
               loop
               playsInline
               onClick={() => setPlayLive(false)}
-              className="max-h-full max-w-full rounded-2xl shadow-2xl outline-none cursor-pointer"
+              className="max-h-full max-w-full shadow-2xl outline-none cursor-pointer"
             />
           ) : (
             <div className="relative max-h-full max-w-full flex items-center justify-center">
@@ -234,7 +303,13 @@ export function Lightbox({
                 key={asset.id}
                 src={`/api/assets/${asset.id}/file`}
                 alt={asset.origName}
-                className="max-h-[82vh] max-w-full object-contain rounded-2xl shadow-2xl select-none"
+                draggable={false}
+                className="max-h-[82vh] max-w-full object-contain shadow-2xl select-none"
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  cursor: zoom > 1 ? 'grab' : 'zoom-in',
+                  transition: dragOrigin.current ? 'none' : 'transform 120ms ease-out',
+                }}
               />
               {asset.liveVideoId && (
                 <button
@@ -254,24 +329,33 @@ export function Lightbox({
           )}
         </div>
 
-        {/* EXIF & Tags Drawer */}
+        {/* Full Metadata & Tags Drawer */}
         {showInfo && (
-          <aside className="glass-strong rounded-3xl p-5 w-full sm:w-80 shrink-0 overflow-y-auto space-y-5 absolute sm:static inset-x-4 bottom-4 max-h-[65vh] sm:max-h-full z-20">
+          <aside className="glass-strong p-5 w-full sm:w-88 shrink-0 overflow-y-auto space-y-5 absolute sm:static inset-x-4 bottom-4 max-h-[70vh] sm:max-h-full z-20">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">Details</h3>
-              <button onClick={() => setShowInfo(false)} className="sm:hidden p-1 opacity-70">
+              <button onClick={() => setShowInfo(false)} className="btn-plain sm:hidden p-1">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-2.5 text-xs">
+            {/* Clean Summary */}
+            <div className="space-y-2 text-xs">
               <div className="flex justify-between gap-2">
-                <span style={{ color: 'var(--text-secondary)' }}>Date</span>
-                <span>{asset.dateGroup}</span>
+                <span style={{ color: 'var(--text-secondary)' }}>Date Created</span>
+                <span>{new Date(asset.takenAt).toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span style={{ color: 'var(--text-secondary)' }}>Date Added</span>
+                <span>{new Date(asset.createdAt).toLocaleString()}</span>
               </div>
               <div className="flex justify-between gap-2">
                 <span style={{ color: 'var(--text-secondary)' }}>Size</span>
                 <span>{formatBytes(asset.sizeBytes)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span style={{ color: 'var(--text-secondary)' }}>MIME Type</span>
+                <span className="font-mono text-[11px]">{asset.mime}</span>
               </div>
               {asset.width > 0 && (
                 <div className="flex justify-between gap-2">
@@ -293,15 +377,62 @@ export function Lightbox({
                   <span className="text-right truncate">{asset.cameraModel}</span>
                 </div>
               )}
+              {Boolean(asset.exif?.videoCodec) && (
+                <div className="flex justify-between gap-2">
+                  <span style={{ color: 'var(--text-secondary)' }}>Codec</span>
+                  <span className="font-mono text-[11px]">
+                    {String(asset.exif.videoCodec)}
+                    {asset.exif.audioCodec ? ` / ${String(asset.exif.audioCodec)}` : ''}
+                  </span>
+                </div>
+              )}
               {Boolean(asset.exif?.aperture || asset.exif?.iso || asset.exif?.shutter) && (
-                <div className="glass rounded-xl px-3 py-2 flex flex-wrap gap-2 text-[11px]">
+                <div className="glass px-3 py-2 flex flex-wrap gap-2 text-[11px]">
                   {Boolean(asset.exif.focalLength) && <span>{String(asset.exif.focalLength)}</span>}
                   {Boolean(asset.exif.aperture) && <span>{String(asset.exif.aperture)}</span>}
                   {Boolean(asset.exif.shutter) && <span>{String(asset.exif.shutter)}</span>}
                   {Boolean(asset.exif.iso) && <span>ISO {String(asset.exif.iso)}</span>}
                 </div>
               )}
+              {asset.sha256 && (
+                <div className="space-y-0.5 pt-1">
+                  <div style={{ color: 'var(--text-secondary)' }}>SHA-256</div>
+                  <div className="font-mono text-[10px] break-all opacity-80">{asset.sha256}</div>
+                </div>
+              )}
+              {asset.storagePath && (
+                <div className="space-y-0.5 pt-1">
+                  <div style={{ color: 'var(--text-secondary)' }}>Storage Path</div>
+                  <div className="font-mono text-[10px] break-all opacity-80">{asset.storagePath}</div>
+                </div>
+              )}
             </div>
+
+            {/* Expandable All Metadata Table */}
+            {metaEntries.length > 0 && (
+              <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--glass-border)' }}>
+                <button
+                  onClick={() => setShowAllMeta((v) => !v)}
+                  className="btn-plain w-full flex items-center justify-between text-xs py-1"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span className="font-medium">All Metadata ({metaEntries.length})</span>
+                  {showAllMeta ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+                {showAllMeta && (
+                  <div className="divide-y text-[11px] max-h-56 overflow-y-auto" style={{ borderColor: 'var(--glass-border)' }}>
+                    {metaEntries.map(([k, v]) => (
+                      <div key={k} className="py-1.5 flex justify-between gap-3">
+                        <span className="font-mono shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                          {k}
+                        </span>
+                        <span className="text-right break-all">{String(v)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Tags Editor */}
             <div className="space-y-2.5 pt-2 border-t" style={{ borderColor: 'var(--glass-border)' }}>
@@ -309,15 +440,11 @@ export function Lightbox({
                 <Tag className="w-3.5 h-3.5" />
                 <span>Tags</span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {(asset.tags || []).map((t) => (
-                  <span
-                    key={t}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px]"
-                    style={{ background: 'var(--pill-active)' }}
-                  >
-                    {t}
-                    <button onClick={() => removeTag(t)} className="opacity-60 hover:opacity-100 cursor-pointer">
+                  <span key={t} className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    #{t}
+                    <button onClick={() => removeTag(t)} className="btn-plain text-xs">
                       ×
                     </button>
                   </span>
@@ -328,7 +455,7 @@ export function Lightbox({
                   value={tagInput}
                   onChange={(e) => setTagInput(e.target.value)}
                   placeholder="Add tag..."
-                  className="glass-input flex-1 px-3 py-1.5 rounded-xl text-xs outline-none"
+                  className="glass-input flex-1 px-3 py-1.5 text-xs outline-none"
                 />
                 <button type="submit" className="btn-plain btn-accent py-1 text-xs">
                   Add

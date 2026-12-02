@@ -1,6 +1,7 @@
 # Binaries & build artifacts
 luma
 luma.exe
+*.exe~
 dist/
 *.exe
 
