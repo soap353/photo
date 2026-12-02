@@ -3,8 +3,8 @@
   "short_name": "Luma",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0d12",
-  "theme_color": "#0b0d12",
+  "background_color": "#121214",
+  "theme_color": "#121214",
   "icons": [
     {
       "src": "/icon.svg",

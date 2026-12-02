@@ -204,9 +204,9 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
                   {lockedClosed ? (
                     <div
                       className="w-full h-full flex flex-col items-center justify-center gap-2"
-                      style={{ background: 'linear-gradient(135deg, rgba(99,102,241,0.32), rgba(236,72,153,0.24))' }}
+                      style={{ background: 'var(--pill-active)' }}
                     >
-                      <div className="glass-strong w-11 h-11 rounded-2xl flex items-center justify-center">
+                      <div className="glass-strong w-11 h-11 flex items-center justify-center">
                         <Lock className="w-5 h-5" />
                       </div>
                       <span className="text-[11px] font-medium">Password Protected</span>
