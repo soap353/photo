@@ -21,6 +21,7 @@ import (
 )
 
 func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("GET /api/assets/{id}/sprite", s.requireAuth(s.handleServeSprite))
 	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
 	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
@@ -133,6 +134,7 @@ func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unknown batch action")
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"affected": len(body.AssetIDs)})
 }
 
@@ -262,6 +264,7 @@ func (s *Server) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

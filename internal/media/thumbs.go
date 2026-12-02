@@ -38,6 +38,11 @@ type ThumbPool struct {
 	jobs      chan ThumbJob
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+	onDone    func()
+}
+
+func (p *ThumbPool) SetOnDone(fn func()) {
+	p.onDone = fn
 }
 
 func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
@@ -128,6 +133,8 @@ func (p *ThumbPool) worker() {
 	for job := range p.jobs {
 		if err := p.process(job); err != nil {
 			log.Printf("thumb error (%s): %v", job.AssetID, err)
+		} else if p.onDone != nil {
+			p.onDone()
 		}
 	}
 }

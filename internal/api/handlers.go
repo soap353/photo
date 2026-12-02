@@ -28,6 +28,7 @@ type Server struct {
 	port        int
 	webFS       fs.FS
 	limiter     *rateLimiter
+	events      *eventHub
 	buildCommit string
 	onControl   func(action string)
 }
@@ -37,7 +38,7 @@ func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thum
 	if len(buildCommit) > 0 && buildCommit[0] != "" {
 		commit = buildCommit[0]
 	}
-	return &Server{
+	s := &Server{
 		db:          db,
 		auth:        authMgr,
 		ingestor:    ingestor,
@@ -46,8 +47,13 @@ func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thum
 		port:        port,
 		webFS:       webFS,
 		limiter:     newRateLimiter(),
+		events:      newEventHub(),
 		buildCommit: commit,
 	}
+	if thumbs != nil {
+		thumbs.SetOnDone(s.notifyChange)
+	}
+	return s
 }
 
 func (s *Server) SetControlHandler(fn func(action string)) {
@@ -443,6 +449,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, res)
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"uploaded": results})
 }
 
@@ -495,6 +502,7 @@ func (s *Server) handlePatchAsset(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	s.notifyChange()
 	s.handleGetAsset(w, r)
 }
 
@@ -514,6 +522,7 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trashed": true})
 }
 
@@ -706,6 +715,7 @@ func (s *Server) handleCreateAlbum(w http.ResponseWriter, r *http.Request) {
 	if pwHash != "" {
 		_ = s.auth.UnlockAlbum(w, r, id)
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
@@ -753,6 +763,7 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteAlbum(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, _ = s.db.Exec(`DELETE FROM albums WHERE id = ?`, id)
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -839,6 +850,7 @@ func (s *Server) handleAddAlbumAssets(w http.ResponseWriter, r *http.Request) {
 	for _, aid := range body.AssetIDs {
 		_, _ = s.db.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, id, aid)
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -846,6 +858,7 @@ func (s *Server) handleRemoveAlbumAsset(w http.ResponseWriter, r *http.Request) 
 	id := r.PathValue("id")
 	assetID := r.PathValue("assetId")
 	_, _ = s.db.Exec(`DELETE FROM album_assets WHERE album_id = ? AND asset_id = ?`, id, assetID)
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1116,6 +1129,7 @@ func (s *Server) handleAddExternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	added, _ := s.scanner.ScanFolder(id, clean)
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "added": added})
 }
 
@@ -1131,12 +1145,14 @@ func (s *Server) handleScanExternal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"added": added})
 }
 
 func (s *Server) handleDeleteExternal(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, _ = s.db.Exec(`DELETE FROM external_folders WHERE id = ?`, id)
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

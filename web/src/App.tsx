@@ -268,6 +268,26 @@ function LumaApp() {
     }
   }, [status?.authenticated, loadLibrary])
 
+  // Real-time SSE subscription: automatically updates all open screens when any device adds/edits/removes files
+  useEffect(() => {
+    if (!status?.authenticated) return
+    const es = new EventSource('/api/events')
+    let timer: number | undefined
+    const onChange = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void loadLibrary()
+        void loadStatus()
+      }, 250)
+    }
+    es.addEventListener('change', onChange)
+    return () => {
+      window.clearTimeout(timer)
+      es.removeEventListener('change', onChange)
+      es.close()
+    }
+  }, [status?.authenticated, loadLibrary, loadStatus])
+
   async function handleFilesUpload(fileList: FileList | File[], albumId?: string) {
     const arr = Array.from(fileList)
     if (arr.length === 0) return
