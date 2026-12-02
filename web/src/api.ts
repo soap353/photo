@@ -84,6 +84,8 @@ export interface AppSettings {
   uploadConcurrency: number
   defaultZoom: number
   defaultSort: string
+  serverPort: number
+  activePort: number
   authMode: string
   cliNoAuth: boolean
 }
@@ -226,6 +228,8 @@ export const api = {
     req<{ ok: boolean; bytes: number; restartRequired: boolean; message: string }>('/api/system/update/apply', {
       method: 'POST',
     }),
+  restartServer: () => req<{ ok: boolean; targetPort: number }>('/api/system/restart', { method: 'POST' }),
+  shutdownServer: () => req<{ ok: boolean }>('/api/system/shutdown', { method: 'POST' }),
 
   listAlbums: () => req<{ albums: Album[] }>('/api/albums'),
   createAlbum: (body: { name: string; description?: string; password?: string; hideFromTimeline?: boolean }) =>

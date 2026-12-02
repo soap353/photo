@@ -29,6 +29,7 @@ type Server struct {
 	webFS       fs.FS
 	limiter     *rateLimiter
 	buildCommit string
+	onControl   func(action string)
 }
 
 func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thumbs *media.ThumbPool, scanner *media.ExternalScanner, port int, webFS fs.FS, buildCommit ...string) *Server {
@@ -47,6 +48,10 @@ func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thum
 		limiter:     newRateLimiter(),
 		buildCommit: commit,
 	}
+}
+
+func (s *Server) SetControlHandler(fn func(action string)) {
+	s.onControl = fn
 }
 
 func (s *Server) Handler() http.Handler {

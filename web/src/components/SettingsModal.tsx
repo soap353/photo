@@ -8,8 +8,10 @@ import {
   Link2,
   Lock,
   Moon,
+  Power,
   RefreshCw,
   RotateCcw,
+  Server,
   Smartphone,
   Sun,
   Trash2,
@@ -54,6 +56,7 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
   const [mirrorDir, setMirrorDir] = useState('')
   const [extPath, setExtPath] = useState('')
   const [extLabel, setExtLabel] = useState('')
+  const [portInput, setPortInput] = useState('8080')
   const [authModeInput, setAuthModeInput] = useState<'password' | 'none'>('password')
   const [newPassword, setNewPassword] = useState('')
   const [updateInfo, setUpdateInfo] = useState<{
@@ -84,6 +87,7 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
     setCfg(sCfg)
     setStorageDir(sCfg.storageDir)
     setMirrorDir(sCfg.mirrorDir)
+    setPortInput(String(sCfg.serverPort || sCfg.activePort || 8080))
     setAuthModeInput(sCfg.authMode === 'none' ? 'none' : 'password')
     setDisk(dStats)
     setFolders(fRes.folders)
@@ -378,6 +382,91 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
                       </button>
                     </form>
                   )}
+                </section>
+              )}
+
+              {/* Server Port, Restart & Shutdown */}
+              {cfg && (
+                <section className="glass p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold">
+                      <Server className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <span>Service & Port</span>
+                    </div>
+                    <span className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Running on :{cfg.activePort}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2">
+                      <span style={{ color: 'var(--text-secondary)' }}>Port</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={portInput}
+                        onChange={(e) => setPortInput(e.target.value)}
+                        className="glass-input w-24 px-2.5 py-1.5 text-xs font-mono outline-none"
+                      />
+                    </label>
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        const p = Number(portInput)
+                        if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                          onToast('Port must be between 1 and 65535')
+                          return
+                        }
+                        savePatch({ serverPort: p }, `Port ${p} saved — click Restart Service to apply`)
+                      }}
+                      className="btn-plain btn-accent py-1"
+                    >
+                      Save Port
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-5 pt-2 border-t" style={{ borderColor: 'var(--glass-border)' }}>
+                    <button
+                      disabled={busy}
+                      onClick={async () => {
+                        if (!confirm('Restart the Luma service now?')) return
+                        setBusy(true)
+                        try {
+                          const res = await api.restartServer()
+                          onToast(`Restarting Luma on port ${res.targetPort}...`)
+                          window.setTimeout(() => {
+                            const url = new URL(window.location.href)
+                            url.port = String(res.targetPort)
+                            window.location.href = url.toString()
+                          }, 2200)
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : 'Restart failed')
+                          setBusy(false)
+                        }
+                      }}
+                      className="btn-plain btn-accent py-1 inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Restart Service
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={async () => {
+                        if (!confirm('Shut down the Luma service? You will need to start it again on the host machine.')) return
+                        setBusy(true)
+                        try {
+                          await api.shutdownServer()
+                          onToast('Luma is shutting down...')
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : 'Shutdown failed')
+                          setBusy(false)
+                        }
+                      }}
+                      className="btn-plain btn-danger py-1 inline-flex items-center gap-1.5"
+                    >
+                      <Power className="w-3.5 h-3.5" /> Shutdown Service
+                    </button>
+                  </div>
                 </section>
               )}
 

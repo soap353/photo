@@ -7,7 +7,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,32 +25,43 @@ var buildCommit = "dev"
 
 func main() {
 	host := flag.String("host", "0.0.0.0", "Bind host (0.0.0.0 exposes Luma on your local network)")
-	port := flag.Int("port", 8080, "HTTP port")
+	portFlag := flag.Int("port", 8080, "HTTP port")
 	dataDir := flag.String("data", "./luma-data", "Data directory for SQLite, library (MM/DD/YYYY), and thumbnails")
 	noAuth := flag.Bool("no-auth", false, "Trusted LAN mode: disable master login (password-locked albums still require unlock)")
 	workers := flag.Int("workers", 2, "Thumbnail worker count (keep low on 4GB RAM systems)")
 	flag.Parse()
 
+	portExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portExplicit = true
+		}
+	})
+
 	conn, err := db.Open(*dataDir)
 	if err != nil {
 		log.Fatalf("database init failed: %v", err)
 	}
-	defer conn.Close()
+
+	activePort := *portFlag
+	if !portExplicit {
+		if saved, err := strconv.Atoi(db.GetSetting(conn, "server_port", "")); err == nil && saved >= 1 && saved <= 65535 {
+			activePort = saved
+		}
+	}
 
 	authMgr := auth.New(conn, *noAuth)
 	thumbs := media.NewThumbPool(conn, *dataDir, *workers)
-	defer thumbs.Close()
-
 	ingestor := media.NewIngestor(conn, *dataDir, thumbs)
 	ingestor.PurgeExpiredTrash()
 	scanner := media.NewExternalScanner(conn, ingestor)
 	scanner.StartPeriodic(15 * time.Minute)
-	defer scanner.Stop()
 
-	srv := api.NewServer(conn, authMgr, ingestor, thumbs, scanner, *port, web.FS(), buildCommit)
-	addr := fmt.Sprintf("%s:%d", *host, *port)
+	srv := api.NewServer(conn, authMgr, ingestor, thumbs, scanner, activePort, web.FS(), buildCommit)
+
+	addr := fmt.Sprintf("%s:%d", *host, activePort)
 	if *host == "0.0.0.0" {
-		addr = fmt.Sprintf(":%d", *port)
+		addr = fmt.Sprintf(":%d", activePort)
 	}
 	httpServer := &http.Server{
 		Addr:              addr,
@@ -55,23 +69,74 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	controlCh := make(chan string, 1)
+	srv.SetControlHandler(func(action string) {
+		select {
+		case controlCh <- action:
+		default:
+		}
+	})
+
+	shouldRestart := false
 	go func() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-		<-sigCh
-		log.Println("Shutting down Luma...")
+		select {
+		case <-sigCh:
+			log.Println("Shutting down Luma...")
+		case action := <-controlCh:
+			if action == "restart" {
+				log.Println("Restarting Luma...")
+				shouldRestart = true
+			} else {
+				log.Println("Shutdown requested via Settings...")
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(ctx)
 	}()
 
-	log.Printf("Luma personal local-cloud running (data: %s, ffmpeg: %v)", *dataDir, thumbs.HasFFmpeg())
-	log.Printf("  Local:   http://localhost:%d", *port)
-	for _, u := range api.LANURLs(*port) {
+	log.Printf("Luma personal local-cloud running (commit: %s, data: %s, ffmpeg: %v)", buildCommit, *dataDir, thumbs.HasFFmpeg())
+	log.Printf("  Local:   http://localhost:%d", activePort)
+	for _, u := range api.LANURLs(activePort) {
 		log.Printf("  Network: %s", u)
 	}
 
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
+	}
+
+	// Cleanly release SQLite & background workers before exiting or respawning
+	scanner.Stop()
+	thumbs.Close()
+	conn.Close()
+
+	if shouldRestart {
+		exe, err := os.Executable()
+		if err != nil {
+			log.Fatalf("restart failed (locate exe): %v", err)
+		}
+		// Strip any prior --port/-port CLI flag so a newly saved Settings port takes effect
+		var nextArgs []string
+		raw := os.Args[1:]
+		for i := 0; i < len(raw); i++ {
+			a := raw[i]
+			if a == "--port" || a == "-port" {
+				i++ // skip value
+				continue
+			}
+			if strings.HasPrefix(a, "--port=") || strings.HasPrefix(a, "-port=") {
+				continue
+			}
+			nextArgs = append(nextArgs, a)
+		}
+		cmd := exec.Command(exe, nextArgs...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			log.Fatalf("restart failed: %v", err)
+		}
+		log.Printf("Spawned restarted Luma (pid %d)", cmd.Process.Pid)
 	}
 }

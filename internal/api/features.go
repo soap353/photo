@@ -43,6 +43,8 @@ func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/system/pick-folder", s.requireAuth(s.handlePickFolder))
 	mux.HandleFunc("GET /api/system/update/check", s.requireAuth(s.handleCheckUpdate))
 	mux.HandleFunc("POST /api/system/update/apply", s.requireAuth(s.handleApplyUpdate))
+	mux.HandleFunc("POST /api/system/restart", s.requireAuth(s.handleRestart))
+	mux.HandleFunc("POST /api/system/shutdown", s.requireAuth(s.handleShutdown))
 }
 
 func (s *Server) handleServeSprite(w http.ResponseWriter, r *http.Request) {
@@ -351,6 +353,11 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	serverPort, _ := strconv.Atoi(db.GetSetting(s.db, "server_port", strconv.Itoa(s.port)))
+	if serverPort < 1 || serverPort > 65535 {
+		serverPort = s.port
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"storageDir":        s.ingestor.PrimaryStorageDir(),
 		"mirrorDir":         mDir,
@@ -360,6 +367,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"uploadConcurrency": conc,
 		"defaultZoom":       defZoom,
 		"defaultSort":       db.GetSetting(s.db, "default_sort", "taken_desc"),
+		"serverPort":        serverPort,
+		"activePort":        s.port,
 		"authMode":          mode,
 		"cliNoAuth":         s.auth.NoAuth(),
 	})
@@ -374,6 +383,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		UploadConcurrency *int    `json:"uploadConcurrency"`
 		DefaultZoom       *int    `json:"defaultZoom"`
 		DefaultSort       *string `json:"defaultSort"`
+		ServerPort        *int    `json:"serverPort"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -437,6 +447,14 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DefaultSort != nil && *body.DefaultSort != "" {
 		_ = db.SetSetting(s.db, "default_sort", *body.DefaultSort)
+	}
+	if body.ServerPort != nil {
+		p := *body.ServerPort
+		if p < 1 || p > 65535 {
+			writeErr(w, http.StatusBadRequest, "port must be between 1 and 65535")
+			return
+		}
+		_ = db.SetSetting(s.db, "server_port", strconv.Itoa(p))
 	}
 	s.handleGetSettings(w, r)
 }
@@ -553,4 +571,28 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": selected, "cancelled": selected == ""})
+}
+
+func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	targetPort, _ := strconv.Atoi(db.GetSetting(s.db, "server_port", strconv.Itoa(s.port)))
+	if targetPort < 1 || targetPort > 65535 {
+		targetPort = s.port
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "targetPort": targetPort})
+	if s.onControl != nil {
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			s.onControl("restart")
+		}()
+	}
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if s.onControl != nil {
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			s.onControl("shutdown")
+		}()
+	}
 }
