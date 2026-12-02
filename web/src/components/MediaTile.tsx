@@ -21,7 +21,6 @@ export function MediaTile({
   onClick,
   onLongPress,
 }: Props) {
-  const [scrubFrame, setScrubFrame] = useState<number | null>(null)
   const [playLive, setPlayLive] = useState(false)
   const [thumbErr, setThumbErr] = useState(false)
   const longPressTimer = useRef<number | undefined>(undefined)
@@ -39,13 +38,6 @@ export function MediaTile({
     window.clearTimeout(longPressTimer.current)
   }
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (selectMode || asset.kind !== 'video' || !asset.hasSprite) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    const pct = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width)))
-    setScrubFrame(Math.floor(pct * 4))
-  }
-
   return (
     <div
       onClick={(e) => {
@@ -61,26 +53,14 @@ export function MediaTile({
       onMouseEnter={() => {
         if (!selectMode && asset.liveVideoId) setPlayLive(true)
       }}
-      onMouseMove={handleMouseMove}
       onMouseLeave={() => {
-        setScrubFrame(null)
         setPlayLive(false)
       }}
       className="dense-tile"
       style={selected ? { outline: '2px solid var(--accent)', outlineOffset: '-2px' } : undefined}
       title={`${asset.origName} (${asset.dateGroup})`}
     >
-      {/* 4-frame FFmpeg hover scrub sprite for videos */}
-      {scrubFrame !== null && asset.kind === 'video' && asset.hasSprite ? (
-        <div
-          className="w-full h-full bg-no-repeat"
-          style={{
-            backgroundImage: `url(/api/assets/${asset.id}/sprite)`,
-            backgroundSize: '400% 100%',
-            backgroundPosition: `${(scrubFrame / 3) * 100}% 0%`,
-          }}
-        />
-      ) : playLive && asset.liveVideoId ? (
+      {playLive && asset.liveVideoId ? (
         <video
           src={`/api/assets/${asset.liveVideoId}/file`}
           autoPlay
@@ -103,7 +83,6 @@ export function MediaTile({
         />
       )}
 
-      {/* Selection indicator */}
       {selectMode && (
         <div
           className="absolute top-1.5 left-1.5 w-5 h-5 flex items-center justify-center pointer-events-none"

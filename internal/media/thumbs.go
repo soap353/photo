@@ -93,7 +93,7 @@ func (p *ThumbPool) ClearAll() (int, error) {
 }
 
 func (p *ThumbPool) RegenerateMissing() int {
-	rows, err := p.db.Query(`SELECT id, sha256, kind, storage_path FROM assets WHERE deleted_at IS NULL AND kind IN ('image', 'video') AND (thumb_path = '' OR (kind = 'video' AND sprite_path = ''))`)
+	rows, err := p.db.Query(`SELECT id, sha256, kind, storage_path FROM assets WHERE deleted_at IS NULL AND kind IN ('image', 'video') AND thumb_path = ''`)
 	if err != nil {
 		return 0
 	}
@@ -197,36 +197,10 @@ func (p *ThumbPool) process(job ThumbJob) error {
 			}
 		}
 		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
-		// Generate tiny 4-frame horizontal hover scrub sprite (~12KB)
-		spritePath := filepath.Join(p.thumbDir, job.SHA256+"_sprite.jpg")
-		if err := p.generateVideoSprite(job.StoragePath, spritePath, dur); err != nil {
-			spritePath = ""
-		}
-		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, sprite_path = ?, duration_sec = ? WHERE id = ?`, outPath, spritePath, dur, job.AssetID)
+		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, duration_sec = ? WHERE id = ?`, outPath, dur, job.AssetID)
 		return err
 	}
 	return nil
-}
-
-func (p *ThumbPool) generateVideoSprite(srcPath, dstPath string, dur float64) error {
-	if p.ffmpeg == "" {
-		return fmt.Errorf("no ffmpeg")
-	}
-	fps := "1"
-	if dur > 2 {
-		fps = fmt.Sprintf("%.4f", 4.0/dur)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, p.ffmpeg,
-		"-y", "-loglevel", "error",
-		"-i", srcPath,
-		"-vf", fmt.Sprintf("fps=%s,scale=160:-1,tile=4x1", fps),
-		"-frames:v", "1",
-		"-q:v", "6",
-		dstPath,
-	)
-	return cmd.Run()
 }
 
 func (p *ThumbPool) probeDuration(path string) float64 {

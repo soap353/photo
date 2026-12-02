@@ -22,7 +22,6 @@ import (
 
 func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleEvents))
-	mux.HandleFunc("GET /api/assets/{id}/sprite", s.requireAuth(s.handleServeSprite))
 	mux.HandleFunc("GET /api/assets/{id}/stream", s.requireAuth(s.handleStreamVideo))
 	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
 	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
@@ -47,33 +46,6 @@ func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/system/update/apply", s.requireAuth(s.handleApplyUpdate))
 	mux.HandleFunc("POST /api/system/restart", s.requireAuth(s.handleRestart))
 	mux.HandleFunc("POST /api/system/shutdown", s.requireAuth(s.handleShutdown))
-}
-
-func (s *Server) handleServeSprite(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !s.canAccessAsset(r, id) {
-		writeErr(w, http.StatusForbidden, "album_locked")
-		return
-	}
-	var spritePath string
-	if err := s.db.QueryRow(`SELECT sprite_path FROM assets WHERE id = ?`, id).Scan(&spritePath); err != nil || spritePath == "" {
-		writeErr(w, http.StatusNotFound, "no sprite")
-		return
-	}
-	f, err := os.Open(spritePath)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "sprite missing")
-		return
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "stat failed")
-		return
-	}
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=604800")
-	http.ServeContent(w, r, "sprite.jpg", info.ModTime(), f)
 }
 
 // handleStreamVideo transcodes non-browser-native video formats (e.g. MKV, AVI, HEVC MOV) on the fly to fragmented MP4.

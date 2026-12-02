@@ -246,7 +246,6 @@ type AssetDTO struct {
 	SizeBytes        int64          `json:"sizeBytes"`
 	StoragePath      string         `json:"storagePath"`
 	HasThumb         bool           `json:"hasThumb"`
-	HasSprite        bool           `json:"hasSprite"`
 	LiveVideoID      string         `json:"liveVideoId,omitempty"`
 	Width            int            `json:"width"`
 	Height           int            `json:"height"`
@@ -388,7 +387,7 @@ func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
 			a.SHA256 = a.SHA256[:idx]
 		}
 		a.HasThumb = thumbPath != ""
-		a.HasSprite = spritePath != ""
+		_ = spritePath
 		a.TakenAt = takenAt.UTC().Format(time.RFC3339)
 		a.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 		a.DateGroup = takenAt.Local().Format("01/02/2006")
