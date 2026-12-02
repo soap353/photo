@@ -211,6 +211,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ title: title || 'Select Folder' }),
     }),
+  checkUpdate: () =>
+    req<{
+      currentCommit: string
+      latestCommit: string
+      latestMessage: string
+      commitUrl: string
+      updateAvailable: boolean
+      binaryName: string
+      downloadUrl: string
+      platform: string
+    }>('/api/system/update/check'),
+  applyUpdate: () =>
+    req<{ ok: boolean; bytes: number; restartRequired: boolean; message: string }>('/api/system/update/apply', {
+      method: 'POST',
+    }),
 
   listAlbums: () => req<{ albums: Album[] }>('/api/albums'),
   createAlbum: (body: { name: string; description?: string; password?: string; hideFromTimeline?: boolean }) =>

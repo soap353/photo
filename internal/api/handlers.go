@@ -20,24 +20,32 @@ import (
 )
 
 type Server struct {
-	db       *sql.DB
-	auth     *auth.Manager
-	ingestor *media.Ingestor
-	thumbs   *media.ThumbPool
-	scanner  *media.ExternalScanner
-	port     int
-	webFS    fs.FS
+	db          *sql.DB
+	auth        *auth.Manager
+	ingestor    *media.Ingestor
+	thumbs      *media.ThumbPool
+	scanner     *media.ExternalScanner
+	port        int
+	webFS       fs.FS
+	limiter     *rateLimiter
+	buildCommit string
 }
 
-func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thumbs *media.ThumbPool, scanner *media.ExternalScanner, port int, webFS fs.FS) *Server {
+func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thumbs *media.ThumbPool, scanner *media.ExternalScanner, port int, webFS fs.FS, buildCommit ...string) *Server {
+	commit := "dev"
+	if len(buildCommit) > 0 && buildCommit[0] != "" {
+		commit = buildCommit[0]
+	}
 	return &Server{
-		db:       db,
-		auth:     authMgr,
-		ingestor: ingestor,
-		thumbs:   thumbs,
-		scanner:  scanner,
-		port:     port,
-		webFS:    webFS,
+		db:          db,
+		auth:        authMgr,
+		ingestor:    ingestor,
+		thumbs:      thumbs,
+		scanner:     scanner,
+		port:        port,
+		webFS:       webFS,
+		limiter:     newRateLimiter(),
+		buildCommit: commit,
 	}
 }
 
@@ -114,7 +122,7 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write(b)
 	})
 
-	return mux
+	return securityMiddleware(mux)
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -187,6 +195,10 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.limiter.Allow(r, 10, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too many login attempts, try again in a minute")
+		return
+	}
 	var body struct {
 		Password string `json:"password"`
 	}
@@ -199,6 +211,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
+	_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, time.Now().UTC())
 	if _, err := s.auth.CreateSession(w); err != nil {
 		writeErr(w, http.StatusInternalServerError, "session error")
 		return
@@ -537,7 +550,8 @@ func (s *Server) serveAssetFile(w http.ResponseWriter, r *http.Request, id strin
 	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
-	if r.URL.Query().Get("download") == "1" {
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	if r.URL.Query().Get("download") == "1" || isActiveScriptMime(mimeType) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(origName, `"`, "")))
 	}
 	http.ServeContent(w, r, origName, info.ModTime(), f)
@@ -738,6 +752,10 @@ func (s *Server) handleDeleteAlbum(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnlockAlbum(w http.ResponseWriter, r *http.Request) {
+	if !s.limiter.Allow(r, 10, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in a minute")
+		return
+	}
 	id := r.PathValue("id")
 	var body struct {
 		Password string `json:"password"`
@@ -934,7 +952,7 @@ func (s *Server) loadShare(r *http.Request, token string) (targetType, targetID 
 		return "", "", false, errors.New("share expired")
 	}
 	if pwHash != "" {
-		if c, err := r.Cookie("luma_share_" + token); err != nil || c.Value != "ok" {
+		if c, err := r.Cookie("luma_share_" + token); err != nil || !s.verifyShareCookie(token, c.Value) {
 			return targetType, targetID, true, nil
 		}
 	}
@@ -971,6 +989,10 @@ func (s *Server) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request) {
+	if !s.limiter.Allow(r, 10, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too many attempts, try again in a minute")
+		return
+	}
 	token := r.PathValue("token")
 	var body struct {
 		Password string `json:"password"`
@@ -990,7 +1012,7 @@ func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request)
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "luma_share_" + token,
-		Value:    "ok",
+		Value:    s.signShareCookie(token),
 		Path:     "/",
 		MaxAge:   86400,
 		HttpOnly: true,

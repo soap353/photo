@@ -56,6 +56,13 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
   const [extLabel, setExtLabel] = useState('')
   const [authModeInput, setAuthModeInput] = useState<'password' | 'none'>('password')
   const [newPassword, setNewPassword] = useState('')
+  const [updateInfo, setUpdateInfo] = useState<{
+    currentCommit: string
+    latestCommit: string
+    latestMessage: string
+    updateAvailable: boolean
+    platform: string
+  } | null>(null)
   const [busy, setBusy] = useState(false)
 
   const primaryLan = status.lanUrls[0] || window.location.origin
@@ -373,6 +380,65 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
                   )}
                 </section>
               )}
+
+              {/* GitHub Updates (Library-Safe Binary Swap) */}
+              <section className="glass p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-semibold">Updates (GitHub)</div>
+                  <button
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true)
+                      try {
+                        const info = await api.checkUpdate()
+                        setUpdateInfo(info)
+                        onToast(info.updateAvailable ? `New commit available: ${info.latestCommit}` : 'Luma is up to date')
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : 'Update check failed')
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                    className="btn-plain btn-accent py-1 inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Check for Updates
+                  </button>
+                </div>
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  Updates replace only the Luma binary from GitHub Releases—your SQLite database, photos, videos, and mirrors are never touched.
+                </p>
+                {updateInfo && (
+                  <div className="pt-1 space-y-1.5">
+                    <div>
+                      Current: <code className="font-mono">{updateInfo.currentCommit}</code> · Latest:{' '}
+                      <code className="font-mono">{updateInfo.latestCommit}</code> ({updateInfo.platform})
+                    </div>
+                    <div className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                      {updateInfo.latestMessage}
+                    </div>
+                    {updateInfo.updateAvailable && (
+                      <button
+                        disabled={busy}
+                        onClick={async () => {
+                          if (!confirm('Download and install the latest Luma binary? Your library data will not be modified.')) return
+                          setBusy(true)
+                          try {
+                            const res = await api.applyUpdate()
+                            onToast(res.message)
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : 'Update failed')
+                          } finally {
+                            setBusy(false)
+                          }
+                        }}
+                        className="btn-plain btn-accent py-1"
+                      >
+                        Install Update Now
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
 
               {/* Mobile / LAN Connect */}
               <section className="glass rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4">

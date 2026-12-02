@@ -110,6 +110,8 @@ function LumaApp() {
   const pinchStartCols = useRef<number>(cols)
   const filterMenuRef = useRef<HTMLDivElement>(null)
   const defaultsApplied = useRef(false)
+  const dragDepth = useRef(0)
+  const uploadHandlerRef = useRef<(files: FileList | File[]) => void>(() => {})
 
   const minCols = 2
   const maxCols = isMobile ? 6 : 12
@@ -274,6 +276,54 @@ function LumaApp() {
     }
   }
 
+  uploadHandlerRef.current = (fl) => {
+    void handleFilesUpload(fl)
+  }
+
+  // Global window-level drag-and-drop anywhere in the app (zero child-hover flicker)
+  useEffect(() => {
+    if (!status?.authenticated) return
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types || []).includes('Files')
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      dragDepth.current += 1
+      setDragging(true)
+    }
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      dragDepth.current = Math.max(0, dragDepth.current - 1)
+      if (dragDepth.current === 0) setDragging(false)
+    }
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      dragDepth.current = 0
+      setDragging(false)
+      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        uploadHandlerRef.current(e.dataTransfer.files)
+      }
+    }
+
+    window.addEventListener('dragenter', onDragEnter)
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('dragleave', onDragLeave)
+    window.addEventListener('drop', onDrop)
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter)
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('dragleave', onDragLeave)
+      window.removeEventListener('drop', onDrop)
+    }
+  }, [status?.authenticated])
+
   function triggerUpload(albumId?: string) {
     uploadAlbumRef.current = albumId
     fileInputRef.current?.click()
@@ -378,23 +428,7 @@ function LumaApp() {
   const lanLabel = status.lanUrls[0]?.replace(/^https?:\/\//, '') || 'Local'
 
   return (
-    <div
-      className="min-h-screen flex flex-col"
-      onDragOver={(e) => {
-        e.preventDefault()
-        setDragging(true)
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false)
-      }}
-      onDrop={(e) => {
-        e.preventDefault()
-        setDragging(false)
-        if (e.dataTransfer.files.length > 0) {
-          handleFilesUpload(e.dataTransfer.files)
-        }
-      }}
-    >
+    <div className="min-h-screen flex flex-col">
       <input
         ref={fileInputRef}
         type="file"

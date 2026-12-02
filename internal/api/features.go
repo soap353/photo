@@ -41,6 +41,8 @@ func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/settings/thumbs/clear", s.requireAuth(s.handleClearThumbs))
 	mux.HandleFunc("GET /api/settings/disk", s.requireAuth(s.handleDiskStats))
 	mux.HandleFunc("POST /api/system/pick-folder", s.requireAuth(s.handlePickFolder))
+	mux.HandleFunc("GET /api/system/update/check", s.requireAuth(s.handleCheckUpdate))
+	mux.HandleFunc("POST /api/system/update/apply", s.requireAuth(s.handleApplyUpdate))
 }
 
 func (s *Server) handleServeSprite(w http.ResponseWriter, r *http.Request) {
@@ -512,8 +514,14 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 		Title string `json:"title"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	title := strings.ReplaceAll(strings.TrimSpace(body.Title), "'", "")
-	if title == "" {
+	// Allowlist dialog titles so untrusted input never enters OS command strings
+	allowedTitles := map[string]string{
+		"Select Primary Storage Folder":     "Select Primary Storage Folder",
+		"Select RAID-1 Mirror Drive Folder": "Select RAID-1 Mirror Drive Folder",
+		"Select Watched External Folder":    "Select Watched External Folder",
+	}
+	title, ok := allowedTitles[strings.TrimSpace(body.Title)]
+	if !ok {
 		title = "Select Folder for Luma"
 	}
 

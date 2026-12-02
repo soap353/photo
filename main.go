@@ -18,6 +18,8 @@ import (
 	"github.com/soap353/photo/internal/web"
 )
 
+var buildCommit = "dev"
+
 func main() {
 	host := flag.String("host", "0.0.0.0", "Bind host (0.0.0.0 exposes Luma on your local network)")
 	port := flag.Int("port", 8080, "HTTP port")
@@ -42,7 +44,7 @@ func main() {
 	scanner.StartPeriodic(15 * time.Minute)
 	defer scanner.Stop()
 
-	srv := api.NewServer(conn, authMgr, ingestor, thumbs, scanner, *port, web.FS())
+	srv := api.NewServer(conn, authMgr, ingestor, thumbs, scanner, *port, web.FS(), buildCommit)
 	addr := fmt.Sprintf("%s:%d", *host, *port)
 	if *host == "0.0.0.0" {
 		addr = fmt.Sprintf(":%d", *port)

@@ -403,3 +403,96 @@ func TestCustomStorageRAIDMirrorAndTrash(t *testing.T) {
 		t.Fatalf("expected full metadata (sha256, storagePath, exif.mime), got %+v", aOut)
 	}
 }
+
+func TestSecurityHardening(t *testing.T) {
+	h, _, cleanup := setupTestServer(t, false)
+	defer cleanup()
+
+	// 1. Setup master password
+	setupReq := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(`{"mode":"password","password":"topsecret"}`))
+	setupRR := httptest.NewRecorder()
+	h.ServeHTTP(setupRR, setupReq)
+	if setupRR.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d", setupRR.Code)
+	}
+	authCookies := setupRR.Result().Cookies()
+
+	// 2. Cross-site POST should be blocked (CSRF)
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/albums", strings.NewReader(`{"name":"Evil"}`))
+	csrfReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	for _, c := range authCookies {
+		csrfReq.AddCookie(c)
+	}
+	csrfRR := httptest.NewRecorder()
+	h.ServeHTTP(csrfRR, csrfReq)
+	if csrfRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site POST, got %d", csrfRR.Code)
+	}
+
+	// 3. Upload HTML file — serving it must include CSP: sandbox, nosniff, and attachment disposition
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("files", "xss.html")
+	_, _ = fw.Write([]byte("<script>alert(1)</script>"))
+	mw.Close()
+	upReq := httptest.NewRequest(http.MethodPost, "/api/assets/upload", &body)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	for _, c := range authCookies {
+		upReq.AddCookie(c)
+	}
+	upRR := httptest.NewRecorder()
+	h.ServeHTTP(upRR, upReq)
+	var upOut struct {
+		Uploaded []struct{ ID string } `json:"uploaded"`
+	}
+	_ = json.Unmarshal(upRR.Body.Bytes(), &upOut)
+
+	serveReq := httptest.NewRequest(http.MethodGet, "/api/assets/"+upOut.Uploaded[0].ID+"/file", nil)
+	for _, c := range authCookies {
+		serveReq.AddCookie(c)
+	}
+	serveRR := httptest.NewRecorder()
+	h.ServeHTTP(serveRR, serveReq)
+	if serveRR.Header().Get("Content-Security-Policy") != "sandbox" {
+		t.Fatalf("expected CSP sandbox header, got %q", serveRR.Header().Get("Content-Security-Policy"))
+	}
+	if serveRR.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected nosniff header")
+	}
+	if !strings.Contains(serveRR.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("expected attachment disposition for HTML file, got %q", serveRR.Header().Get("Content-Disposition"))
+	}
+
+	// 4. Forged share cookie ("ok") must be rejected on password-protected share
+	shReq := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(`{"targetType":"asset","targetId":"`+upOut.Uploaded[0].ID+`","password":"sharepw"}`))
+	for _, c := range authCookies {
+		shReq.AddCookie(c)
+	}
+	shRR := httptest.NewRecorder()
+	h.ServeHTTP(shRR, shReq)
+	var shOut struct{ Token string }
+	_ = json.Unmarshal(shRR.Body.Bytes(), &shOut)
+
+	forgedReq := httptest.NewRequest(http.MethodGet, "/api/public/share/"+shOut.Token, nil)
+	forgedReq.AddCookie(&http.Cookie{Name: "luma_share_" + shOut.Token, Value: "ok"})
+	forgedRR := httptest.NewRecorder()
+	h.ServeHTTP(forgedRR, forgedReq)
+	var forgedOut struct{ Locked bool }
+	_ = json.Unmarshal(forgedRR.Body.Bytes(), &forgedOut)
+	if !forgedOut.Locked {
+		t.Fatalf("expected forged share cookie to remain locked")
+	}
+
+	// 5. Brute-force login rate limiter triggers 429 after 10 attempts
+	var lastCode int
+	for i := 0; i < 12; i++ {
+		lr := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"wrong"}`))
+		lr.RemoteAddr = "192.168.1.99:12345"
+		lrr := httptest.NewRecorder()
+		h.ServeHTTP(lrr, lr)
+		lastCode = lrr.Code
+	}
+	if lastCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 rate limit on brute-force login, got %d", lastCode)
+	}
+}
