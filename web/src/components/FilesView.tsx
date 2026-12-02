@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronDown, ChevronUp, Download, Eye, FileText, Info, Share2, Trash2, Upload, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Download, Eye, FileText, Info, Trash2, Upload, X } from 'lucide-react'
 import { api, Asset, formatBytes } from '../api'
 
 interface Props {
@@ -21,17 +21,6 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
   const [preview, setPreview] = useState<Asset | null>(null)
   const [details, setDetails] = useState<Asset | null>(null)
   const [showAllMeta, setShowAllMeta] = useState(false)
-
-  async function shareFile(f: Asset) {
-    try {
-      const res = await api.createShare({ targetType: 'asset', targetId: f.id })
-      const url = `${window.location.origin}${res.url}`
-      await navigator.clipboard?.writeText(url).catch(() => {})
-      onToast(`Share link copied: ${url}`)
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Share failed')
-    }
-  }
 
   async function removeFile(f: Asset) {
     if (!confirm(`Move "${f.origName}" to Trash?`)) return
@@ -110,9 +99,6 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
                       <Eye className="w-4 h-4" />
                     </button>
                   )}
-                  <button onClick={() => shareFile(f)} title="Share link" className="btn-plain p-1">
-                    <Share2 className="w-4 h-4" />
-                  </button>
                   <a href={`/api/assets/${f.id}/file?download=1`} title="Download" className="btn-plain p-1 inline-flex">
                     <Download className="w-4 h-4" />
                   </a>

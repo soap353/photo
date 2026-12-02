@@ -8,7 +8,6 @@ import {
   FolderPlus,
   Heart,
   Info,
-  Share2,
   Tag,
   Trash2,
   X,
@@ -140,17 +139,6 @@ export function Lightbox({
     }
   }
 
-  async function shareAsset() {
-    try {
-      const res = await api.createShare({ targetType: 'asset', targetId: asset.id })
-      const fullUrl = `${window.location.origin}${res.url}`
-      await navigator.clipboard?.writeText(fullUrl).catch(() => {})
-      onToast(`Share link copied: ${fullUrl}`)
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to create share link')
-    }
-  }
-
   async function deleteAsset() {
     if (!confirm(`Move "${asset.origName}" to Trash?`)) return
     try {
@@ -208,9 +196,6 @@ export function Lightbox({
           </button>
           <button onClick={() => setShowAlbums((v) => !v)} title="Add to Album" className="btn-plain p-1">
             <FolderPlus className="w-4 h-4" />
-          </button>
-          <button onClick={shareAsset} title="Create Public Share Link" className="btn-plain p-1">
-            <Share2 className="w-4 h-4" />
           </button>
           <a href={`/api/assets/${asset.id}/file?download=1`} title="Download Original" className="btn-plain p-1 inline-flex">
             <Download className="w-4 h-4" />
@@ -344,13 +329,13 @@ export function Lightbox({
           )}
         </div>
 
-        {/* Full Metadata & Tags Drawer */}
+        {/* Full Metadata & Tags Drawer (full-screen sheet on mobile, side panel on desktop) */}
         {showInfo && (
-          <aside className="glass-strong p-5 w-full sm:w-88 shrink-0 overflow-y-auto space-y-5 absolute sm:static inset-x-4 bottom-4 max-h-[70vh] sm:max-h-full z-20">
-            <div className="flex items-center justify-between">
+          <aside className="glass-strong p-5 w-full sm:w-88 shrink-0 overflow-y-auto space-y-5 fixed inset-0 sm:static z-40 sm:z-20">
+            <div className="flex items-center justify-between pb-2 border-b sm:border-b-0 sm:pb-0" style={{ borderColor: 'var(--glass-border)' }}>
               <h3 className="text-sm font-semibold">Details</h3>
-              <button onClick={() => setShowInfo(false)} className="btn-plain sm:hidden p-1">
-                <X className="w-4 h-4" />
+              <button onClick={() => setShowInfo(false)} className="btn-plain sm:hidden p-1.5" aria-label="Close details">
+                <X className="w-5 h-5" />
               </button>
             </div>
 
@@ -488,9 +473,6 @@ export function Lightbox({
         </button>
         <button onClick={() => setShowAlbums((v) => !v)} title="Add to Album" className="btn-plain p-1">
           <FolderPlus className="w-5 h-5" />
-        </button>
-        <button onClick={shareAsset} title="Share" className="btn-plain p-1">
-          <Share2 className="w-5 h-5" />
         </button>
         <a href={`/api/assets/${asset.id}/file?download=1`} title="Download" className="btn-plain p-1 inline-flex">
           <Download className="w-5 h-5" />

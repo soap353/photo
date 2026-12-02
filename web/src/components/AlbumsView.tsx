@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowLeft, FolderOpen, Lock, Plus, Share2, Trash2, Unlock, Upload, X } from 'lucide-react'
+import { ArrowLeft, FolderOpen, Lock, Plus, Trash2, Unlock, Upload, X } from 'lucide-react'
 import { Album, api, Asset, formatDuration } from '../api'
 
 interface Props {
@@ -94,17 +94,6 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
     onToast(`Locked "${al.name}"`)
   }
 
-  async function shareAlbum(al: Album) {
-    try {
-      const res = await api.createShare({ targetType: 'album', targetId: al.id })
-      const url = `${window.location.origin}${res.url}`
-      await navigator.clipboard?.writeText(url).catch(() => {})
-      onToast(`Share link copied: ${url}`)
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Share failed')
-    }
-  }
-
   async function deleteAlbum(al: Album) {
     if (!confirm(`Delete album "${al.name}"? (Photos stay in your library.)`)) return
     await api.deleteAlbum(al.id)
@@ -141,9 +130,6 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
           <div className="flex items-center gap-4 text-xs">
             <button onClick={() => onUploadToAlbum(activeAlbum.id)} className="btn-plain btn-accent py-1 inline-flex items-center gap-1.5">
               <Upload className="w-3.5 h-3.5" /> Add Media
-            </button>
-            <button onClick={() => shareAlbum(activeAlbum)} className="btn-plain py-1 inline-flex items-center gap-1.5">
-              <Share2 className="w-3.5 h-3.5" /> Share
             </button>
             {activeAlbum.isLocked && (
               <button onClick={() => lockNow(activeAlbum)} className="btn-plain py-1 inline-flex items-center gap-1.5">

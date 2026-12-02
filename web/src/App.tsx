@@ -928,7 +928,7 @@ function LumaApp() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-20 sm:bottom-6 right-5 z-50 glass-strong rounded-2xl px-4 py-2.5 text-xs max-w-xs">
+        <div className="fixed bottom-20 sm:bottom-6 right-5 z-[60] glass-strong px-4 py-2.5 text-xs max-w-xs">
           {toast}
         </div>
       )}
