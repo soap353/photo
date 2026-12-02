@@ -439,14 +439,14 @@ function LumaApp() {
         }}
       />
 
-      {/* Top Floating Translucent Header — Plain Buttons Only */}
-      <header className="sticky top-0 z-30 px-3 sm:px-6 pt-3 pb-2">
-        <div className="max-w-7xl mx-auto glass rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+      {/* Top Translucent Header — Simple & Clean */}
+      <header className="sticky top-0 z-30 sm:px-6 sm:pt-3 sm:pb-2">
+        <div className="max-w-7xl mx-auto glass px-4 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/icon.svg" alt="Luma" className="w-7 h-7 rounded-lg shrink-0" />
+            <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0" />
             <span className="font-semibold tracking-tight text-sm">Luma</span>
             <button onClick={() => setShowSettings(true)} className="btn-plain hidden md:inline-flex items-center gap-1.5 text-[11px] ml-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span className="w-1.5 h-1.5 bg-emerald-400" />
               {lanLabel}
             </button>
           </div>
@@ -476,8 +476,8 @@ function LumaApp() {
             })}
           </nav>
 
-          <div className="flex items-center gap-3.5">
-            <button onClick={() => setShowSettings(true)} title="Settings, Storage, Trash & Cleanup" className="btn-plain p-1 inline-flex items-center">
+          <div className="flex items-center gap-4">
+            <button onClick={() => setShowSettings(true)} title="Settings" className="btn-plain p-1 inline-flex items-center">
               <Settings className="w-4 h-4" />
             </button>
             {status.authMode === 'password' && (
@@ -501,147 +501,151 @@ function LumaApp() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-2 pb-28 sm:pb-12">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-6 pt-3 pb-20 sm:pb-12">
         {tab === 'photos' && (
-          <div className="space-y-3">
-            {/* Compact Toolbar: Search + Filter/Sort + Select + Zoom Slider (no count number) */}
-            <div className="flex flex-wrap items-center justify-between gap-3 py-1">
-              <div className="flex items-center gap-3 flex-1 min-w-[200px] max-w-lg">
-                <div className="glass rounded-xl px-3 py-1.5 flex items-center gap-2 flex-1">
-                  <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
-                  <input
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search name, MM/DD/YYYY, camera, tag..."
-                    className="bg-transparent outline-none text-xs w-full"
-                  />
-                </div>
+          <div className="space-y-2.5">
+            {/* Simple 2-row Mobile / 1-row Desktop Toolbar */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-1 sm:px-0 py-1">
+              {/* Row 1 on mobile: Full-width Search */}
+              <div className="glass px-3 py-2 sm:py-1.5 flex items-center gap-2 w-full sm:w-72">
+                <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search photos, dates, tags..."
+                  className="bg-transparent outline-none text-xs w-full"
+                />
+              </div>
 
-                {/* Filter & Sort Dropdown */}
-                <div className="relative" ref={filterMenuRef}>
-                  <button
-                    onClick={() => setShowFilterMenu((v) => !v)}
-                    className="btn-plain py-1.5 text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Filter & Sort</span>
-                    <ChevronDown className="w-3.5 h-3.5 opacity-60" />
-                  </button>
+              {/* Row 2 on mobile: Filter & Sort + Select + Zoom */}
+              <div className="flex items-center justify-between sm:justify-end gap-4 w-full sm:w-auto">
+                <div className="flex items-center gap-4">
+                  {/* Filter & Sort Dropdown */}
+                  <div className="relative" ref={filterMenuRef}>
+                    <button
+                      onClick={() => setShowFilterMenu((v) => !v)}
+                      className="btn-plain py-1 text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>Filter</span>
+                      <ChevronDown className="w-3.5 h-3.5 opacity-60" />
+                    </button>
 
-                  {showFilterMenu && (
-                    <div className="glass-strong rounded-2xl p-4 w-64 max-w-[calc(100vw-2rem)] absolute right-0 top-9 z-40 space-y-4 text-xs">
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                          Sort By
-                        </div>
-                        <div className="flex flex-col items-start gap-1">
-                          {(Object.keys(SORT_LABELS) as SortOption[]).map((opt) => (
-                            <button
-                              key={opt}
-                              onClick={() => {
-                                setSortBy(opt)
-                                setShowFilterMenu(false)
-                              }}
-                              className={`btn-plain py-1 text-left w-full ${sortBy === opt ? 'btn-accent' : ''}`}
-                            >
-                              {SORT_LABELS[opt]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
-                        <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                          Show
-                        </div>
-                        <div className="flex flex-wrap gap-x-4 gap-y-1">
-                          {(
-                            [
-                              ['media', 'All'],
-                              ['image', 'Photos'],
-                              ['video', 'Videos'],
-                              ['favorites', 'Favorites'],
-                            ] as const
-                          ).map(([k, label]) => (
-                            <button
-                              key={k}
-                              onClick={() => {
-                                setMediaFilter(k)
-                                setShowFilterMenu(false)
-                              }}
-                              className={`btn-plain py-0.5 ${mediaFilter === k ? 'btn-tab-active' : ''}`}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {tags.length > 0 && (
-                        <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
+                    {showFilterMenu && (
+                      <div className="glass-strong p-4 w-64 max-w-[calc(100vw-1.5rem)] absolute left-0 sm:left-auto sm:right-0 top-8 z-40 space-y-4 text-xs">
+                        <div className="space-y-1.5">
                           <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                            Tags
+                            Sort By
                           </div>
-                          <div className="flex flex-wrap gap-x-3 gap-y-1">
-                            {activeTag && (
+                          <div className="flex flex-col items-start gap-1">
+                            {(Object.keys(SORT_LABELS) as SortOption[]).map((opt) => (
                               <button
+                                key={opt}
                                 onClick={() => {
-                                  setActiveTag('')
+                                  setSortBy(opt)
                                   setShowFilterMenu(false)
                                 }}
-                                className="btn-plain btn-accent py-0.5"
+                                className={`btn-plain py-1 text-left w-full ${sortBy === opt ? 'btn-accent' : ''}`}
                               >
-                                Clear #{activeTag}
-                              </button>
-                            )}
-                            {tags.slice(0, 10).map((t) => (
-                              <button
-                                key={t.name}
-                                onClick={() => {
-                                  setActiveTag(t.name)
-                                  setShowFilterMenu(false)
-                                }}
-                                className={`btn-plain py-0.5 ${activeTag === t.name ? 'btn-accent' : ''}`}
-                              >
-                                #{t.name}
+                                {SORT_LABELS[opt]}
                               </button>
                             ))}
                           </div>
                         </div>
-                      )}
-                    </div>
-                  )}
+
+                        <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
+                          <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                            Show
+                          </div>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1">
+                            {(
+                              [
+                                ['media', 'All'],
+                                ['image', 'Photos'],
+                                ['video', 'Videos'],
+                                ['favorites', 'Favorites'],
+                              ] as const
+                            ).map(([k, label]) => (
+                              <button
+                                key={k}
+                                onClick={() => {
+                                  setMediaFilter(k)
+                                  setShowFilterMenu(false)
+                                }}
+                                className={`btn-plain py-0.5 ${mediaFilter === k ? 'btn-tab-active' : ''}`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {tags.length > 0 && (
+                          <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
+                            <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                              Tags
+                            </div>
+                            <div className="flex flex-wrap gap-x-3 gap-y-1">
+                              {activeTag && (
+                                <button
+                                  onClick={() => {
+                                    setActiveTag('')
+                                    setShowFilterMenu(false)
+                                  }}
+                                  className="btn-plain btn-accent py-0.5"
+                                >
+                                  Clear #{activeTag}
+                                </button>
+                              )}
+                              {tags.slice(0, 10).map((t) => (
+                                <button
+                                  key={t.name}
+                                  onClick={() => {
+                                    setActiveTag(t.name)
+                                    setShowFilterMenu(false)
+                                  }}
+                                  className={`btn-plain py-0.5 ${activeTag === t.name ? 'btn-accent' : ''}`}
+                                >
+                                  #{t.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Plain Select Toggle */}
+                  <button
+                    onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                    className={`btn-plain py-1 text-xs inline-flex items-center gap-1 whitespace-nowrap ${selectMode ? 'btn-accent' : ''}`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>{selectMode ? 'Done' : 'Select'}</span>
+                  </button>
                 </div>
 
-                {/* Plain Select Toggle */}
-                <button
-                  onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                  className={`btn-plain py-1.5 text-xs inline-flex items-center gap-1 whitespace-nowrap ${selectMode ? 'btn-accent' : ''}`}
-                >
-                  <CheckSquare className="w-3.5 h-3.5" />
-                  <span>{selectMode ? 'Done' : 'Select'}</span>
-                </button>
-              </div>
-
-              {/* Smooth Zoom Control */}
-              <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} title="Zoom out (more tiles)" className="btn-plain p-1">
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <input
-                  type="range"
-                  aria-label="Gallery zoom"
-                  min={minCols}
-                  max={maxCols}
-                  step={1}
-                  value={maxCols + minCols - clampedCols}
-                  onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
-                  className="w-24 sm:w-28 accent-[var(--accent)] cursor-pointer"
-                />
-                <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} title="Zoom in (larger tiles)" className="btn-plain p-1">
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
+                {/* Smooth Zoom Control */}
+                <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} title="Zoom out" className="btn-plain p-1">
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Gallery zoom"
+                    min={minCols}
+                    max={maxCols}
+                    step={1}
+                    value={maxCols + minCols - clampedCols}
+                    onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
+                    className="w-20 sm:w-28 accent-[var(--accent)] cursor-pointer"
+                  />
+                  <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} title="Zoom in" className="btn-plain p-1">
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -763,34 +767,34 @@ function LumaApp() {
         </div>
       )}
 
-      {/* Batch Multi-Select Floating Action Bar */}
+      {/* Batch Multi-Select Bottom Bar (replaces mobile nav cleanly when active) */}
       {selectMode && selectedIds.size > 0 && (
-        <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-strong rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-center gap-4 text-xs max-w-[95vw]">
-          <span className="font-semibold">{selectedIds.size} selected</span>
+        <div className="fixed bottom-0 sm:bottom-6 inset-x-0 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-40 glass-strong px-4 py-3 sm:py-2.5 flex flex-wrap items-center justify-around sm:justify-center gap-3 sm:gap-4 text-xs pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <span className="font-semibold">{selectedIds.size}</span>
           <button onClick={() => setBatchPicker((p) => (p === 'album' ? null : 'album'))} className="btn-plain inline-flex items-center gap-1">
-            <FolderPlus className="w-3.5 h-3.5" /> Album
+            <FolderPlus className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span className="hidden sm:inline">Album</span>
           </button>
           <button onClick={() => setBatchPicker((p) => (p === 'tag' ? null : 'tag'))} className="btn-plain inline-flex items-center gap-1">
-            <Tag className="w-3.5 h-3.5" /> Tag
+            <Tag className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span className="hidden sm:inline">Tag</span>
           </button>
           <button onClick={() => runBatch('favorite')} className="btn-plain inline-flex items-center gap-1">
-            <Heart className="w-3.5 h-3.5" /> Favorite
+            <Heart className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span className="hidden sm:inline">Favorite</span>
           </button>
           <button onClick={runBatchZip} className="btn-plain btn-accent inline-flex items-center gap-1">
-            <Download className="w-3.5 h-3.5" /> ZIP
+            <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span>ZIP</span>
           </button>
           <button onClick={() => runBatch('trash')} className="btn-plain btn-danger inline-flex items-center gap-1">
-            <Trash2 className="w-3.5 h-3.5" /> Trash
+            <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span className="hidden sm:inline">Trash</span>
           </button>
           <button onClick={exitSelectMode} className="btn-plain p-0.5" title="Cancel">
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
       )}
 
       {/* Batch Album / Tag Popover */}
       {batchPicker && selectMode && (
-        <div className="fixed bottom-32 sm:bottom-20 left-1/2 -translate-x-1/2 z-50 glass-strong rounded-2xl p-4 w-64 space-y-2.5 text-xs">
+        <div className="fixed bottom-16 sm:bottom-20 left-1/2 -translate-x-1/2 z-50 glass-strong p-4 w-64 max-w-[calc(100vw-2rem)] space-y-2.5 text-xs">
           {batchPicker === 'album' ? (
             <>
               <div className="font-semibold">Add {selectedIds.size} item(s) to Album</div>
@@ -822,7 +826,7 @@ function LumaApp() {
                 value={batchTagInput}
                 onChange={(e) => setBatchTagInput(e.target.value)}
                 placeholder="Tag name..."
-                className="glass-input flex-1 px-2.5 py-1.5 rounded-xl text-xs outline-none"
+                className="glass-input flex-1 px-2.5 py-1.5 text-xs outline-none"
               />
               <button type="submit" className="btn-plain btn-accent py-1">
                 Apply
@@ -832,9 +836,9 @@ function LumaApp() {
         </div>
       )}
 
-      {/* Mobile Floating Bottom Glass Navigation */}
-      <nav className="sm:hidden fixed bottom-4 inset-x-4 z-30">
-        <div className="glass-strong rounded-2xl px-4 py-2.5 flex items-center justify-around text-xs">
+      {/* Flush Mobile Bottom Glass Navigation (hidden while Select bar is shown) */}
+      {!(selectMode && selectedIds.size > 0) && (
+        <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 glass-strong px-4 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] flex items-center justify-around text-xs">
           {(
             [
               ['photos', 'Photos', ImageIcon],
@@ -850,8 +854,8 @@ function LumaApp() {
               </button>
             )
           })}
-        </div>
-      </nav>
+        </nav>
+      )}
 
       {/* Drag & Drop Overlay */}
       {dragging && (

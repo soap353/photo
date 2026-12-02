@@ -177,10 +177,10 @@ export function Lightbox({
         setTouchStartX(null)
       }}
     >
-      {/* Top Controls */}
-      <div className="flex items-center justify-between gap-3 p-4 z-10">
-        <div className="glass-strong px-3.5 py-2 flex items-center gap-3 min-w-0">
-          <span className="text-xs font-medium truncate max-w-[180px] sm:max-w-xs">{asset.origName}</span>
+      {/* Top Controls (Simple on mobile: filename + Info + Close) */}
+      <div className="flex items-center justify-between gap-2 p-3 sm:p-4 z-10">
+        <div className="glass-strong px-3 py-2 flex items-center gap-2.5 min-w-0">
+          <span className="text-xs font-medium truncate max-w-[170px] sm:max-w-xs">{asset.origName}</span>
           <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-secondary)' }}>
             {asset.dateGroup}
           </span>
@@ -190,14 +190,15 @@ export function Lightbox({
                 setZoom(1)
                 setPan({ x: 0, y: 0 })
               }}
-              className="btn-plain btn-accent text-[11px] font-mono"
+              className="btn-plain btn-accent text-[11px] font-mono shrink-0"
             >
-              {Math.round(zoom * 100)}% · Reset
+              {Math.round(zoom * 100)}%
             </button>
           )}
         </div>
 
-        <div className="glass-strong px-3 py-2 flex items-center gap-3.5">
+        {/* Desktop full toolbar */}
+        <div className="hidden sm:flex glass-strong px-3 py-2 items-center gap-3.5">
           <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
             <Heart
               className="w-4 h-4"
@@ -225,6 +226,20 @@ export function Lightbox({
             <Trash2 className="w-4 h-4" />
           </button>
           <button onClick={onClose} title="Close (Esc)" className="btn-plain p-1">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Mobile minimal top controls */}
+        <div className="flex sm:hidden glass-strong px-3 py-2 items-center gap-4 shrink-0">
+          <button
+            onClick={() => setShowInfo((v) => !v)}
+            title="Details & Metadata"
+            className={`btn-plain p-1 ${showInfo ? 'btn-accent' : ''}`}
+          >
+            <Info className="w-4 h-4" />
+          </button>
+          <button onClick={onClose} title="Close" className="btn-plain p-1">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -464,6 +479,25 @@ export function Lightbox({
             </div>
           </aside>
         )}
+      </div>
+
+      {/* Mobile Bottom Action Bar */}
+      <div className="flex sm:hidden glass-strong px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] items-center justify-around z-10">
+        <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
+          <Heart className="w-5 h-5" fill={asset.isFavorite ? '#fb7185' : 'none'} color={asset.isFavorite ? '#fb7185' : 'currentColor'} />
+        </button>
+        <button onClick={() => setShowAlbums((v) => !v)} title="Add to Album" className="btn-plain p-1">
+          <FolderPlus className="w-5 h-5" />
+        </button>
+        <button onClick={shareAsset} title="Share" className="btn-plain p-1">
+          <Share2 className="w-5 h-5" />
+        </button>
+        <a href={`/api/assets/${asset.id}/file?download=1`} title="Download" className="btn-plain p-1 inline-flex">
+          <Download className="w-5 h-5" />
+        </a>
+        <button onClick={deleteAsset} title="Trash" className="btn-plain btn-danger p-1">
+          <Trash2 className="w-5 h-5" />
+        </button>
       </div>
     </div>
   )

@@ -228,8 +228,8 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
-      <div className="glass-strong rounded-3xl p-5 sm:p-6 w-full max-w-2xl max-h-[88vh] flex flex-col gap-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center sm:p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
+      <div className="glass-strong p-4 sm:p-6 w-full h-full sm:h-auto sm:max-w-2xl sm:max-h-[88vh] flex flex-col gap-4">
         {/* Header + Plain Sub-Tabs */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-5 text-xs overflow-x-auto">
