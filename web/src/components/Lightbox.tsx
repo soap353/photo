@@ -39,6 +39,7 @@ export function Lightbox({
   const [showInfo, setShowInfo] = useState(false)
   const [showAllMeta, setShowAllMeta] = useState(false)
   const [playLive, setPlayLive] = useState(false)
+  const [videoFallback, setVideoFallback] = useState(false)
   const [tagInput, setTagInput] = useState('')
   const [showAlbums, setShowAlbums] = useState(false)
   const [touchStartX, setTouchStartX] = useState<number | null>(null)
@@ -50,6 +51,7 @@ export function Lightbox({
 
   useEffect(() => {
     setPlayLive(false)
+    setVideoFallback(false)
     setZoom(1)
     setPan({ x: 0, y: 0 })
     setShowAllMeta(false)
@@ -296,11 +298,14 @@ export function Lightbox({
 
           {asset.kind === 'video' ? (
             <video
-              key={asset.id}
-              src={`/api/assets/${asset.id}/file`}
+              key={`${asset.id}-${videoFallback ? 'stream' : 'raw'}`}
+              src={videoFallback ? `/api/assets/${asset.id}/stream` : `/api/assets/${asset.id}/file`}
               controls
               autoPlay
               playsInline
+              onError={() => {
+                if (!videoFallback) setVideoFallback(true)
+              }}
               className="max-h-full max-w-full shadow-2xl outline-none"
             />
           ) : playLive && asset.liveVideoId ? (

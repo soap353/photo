@@ -23,6 +23,7 @@ export function MediaTile({
 }: Props) {
   const [scrubFrame, setScrubFrame] = useState<number | null>(null)
   const [playLive, setPlayLive] = useState(false)
+  const [thumbErr, setThumbErr] = useState(false)
   const longPressTimer = useRef<number | undefined>(undefined)
   const longPressed = useRef(false)
 
@@ -88,12 +89,17 @@ export function MediaTile({
           playsInline
           className="w-full h-full object-cover"
         />
+      ) : asset.kind === 'video' && (!asset.hasThumb || thumbErr) ? (
+        <div className="w-full h-full flex items-center justify-center bg-black/40 text-white/70 text-lg">
+          ▶
+        </div>
       ) : (
         <img
-          src={useSmallThumb ? `/api/assets/${asset.id}/thumb?size=sm` : `/api/assets/${asset.id}/thumb`}
+          src={`/api/assets/${asset.id}/thumb?size=${useSmallThumb ? 'sm' : 'md'}&v=${asset.hasThumb ? 1 : 0}`}
           alt={asset.origName}
           loading="lazy"
           decoding="async"
+          onError={() => setThumbErr(true)}
         />
       )}
 

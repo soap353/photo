@@ -169,22 +169,26 @@ func (p *ThumbPool) process(job ThumbJob) error {
 		dur := p.probeDuration(job.StoragePath)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		seek := "00:00:01"
+		if dur > 0 && dur < 1.2 {
+			seek = "00:00:00"
+		}
 		cmd := exec.CommandContext(ctx, p.ffmpeg,
-			"-y", "-hide_banner", "-loglevel", "error",
-			"-ss", "00:00:01",
+			"-y", "-loglevel", "error",
+			"-ss", seek,
 			"-i", job.StoragePath,
 			"-vframes", "1",
-			"-vf", "scale=640:-2",
+			"-vf", "scale=640:-1",
 			"-q:v", "4",
 			outPath,
 		)
 		if err := cmd.Run(); err != nil {
-			// Fallback to frame 0 for ultra-short videos (<1s)
+			// Fallback to frame 0 without seeking
 			cmd0 := exec.CommandContext(ctx, p.ffmpeg,
-				"-y", "-hide_banner", "-loglevel", "error",
+				"-y", "-loglevel", "error",
 				"-i", job.StoragePath,
 				"-vframes", "1",
-				"-vf", "scale=640:-2",
+				"-vf", "scale=640:-1",
 				"-q:v", "4",
 				outPath,
 			)
@@ -215,9 +219,9 @@ func (p *ThumbPool) generateVideoSprite(srcPath, dstPath string, dur float64) er
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.ffmpeg,
-		"-y", "-hide_banner", "-loglevel", "error",
+		"-y", "-loglevel", "error",
 		"-i", srcPath,
-		"-vf", fmt.Sprintf("fps=%s,scale=160:160:force_original_aspect_ratio=increase,crop=160:160,tile=4x1", fps),
+		"-vf", fmt.Sprintf("fps=%s,scale=160:-1,tile=4x1", fps),
 		"-frames:v", "1",
 		"-q:v", "6",
 		dstPath,

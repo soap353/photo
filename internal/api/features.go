@@ -23,6 +23,7 @@ import (
 func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("GET /api/assets/{id}/sprite", s.requireAuth(s.handleServeSprite))
+	mux.HandleFunc("GET /api/assets/{id}/stream", s.requireAuth(s.handleStreamVideo))
 	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
 	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
 
@@ -73,6 +74,50 @@ func (s *Server) handleServeSprite(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, max-age=604800")
 	http.ServeContent(w, r, "sprite.jpg", info.ModTime(), f)
+}
+
+// handleStreamVideo transcodes non-browser-native video formats (e.g. MKV, AVI, HEVC MOV) on the fly to fragmented MP4.
+func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canAccessAsset(r, id) {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	var storagePath, kind string
+	if err := s.db.QueryRow(`SELECT storage_path, kind FROM assets WHERE id = ? AND deleted_at IS NULL`, id).Scan(&storagePath, &kind); err != nil || kind != "video" {
+		writeErr(w, http.StatusNotFound, "video not found")
+		return
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		writeErr(w, http.StatusNotImplemented, "ffmpeg not available for transcoding")
+		return
+	}
+	cmd := exec.CommandContext(r.Context(), ffmpeg,
+		"-loglevel", "error",
+		"-i", storagePath,
+		"-c:v", "libx264",
+		"-preset", "veryfast",
+		"-crf", "23",
+		"-pix_fmt", "yuv420p",
+		"-c:a", "aac",
+		"-movflags", "frag_keyframe+empty_moov+default_base_moof",
+		"-f", "mp4",
+		"pipe:1",
+	)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.Copy(w, stdout)
+	_ = cmd.Wait()
 }
 
 // --- Batch Operations ---
