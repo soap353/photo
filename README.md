@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="web/public/icon.svg" alt="Luma Logo" width="64" height="64" />
+</p>
+
 # Luma — Personal Local-Cloud
 
 Luma is a lightweight, self-hosted personal local-cloud for photos, videos, and general files inspired by Immich, packaged as a single cross-platform binary with embedded SQLite and an adaptive frosted-glass desktop and mobile web interface. Engineered to run effortlessly on low-RAM hardware (~53 MB idle RAM on 4GB+ machines including Windows PCs, Linux servers, and Raspberry Pi 5), Luma keeps your originals untouched with full EXIF/FFprobe metadata, offers a smoothly zoomable dense square gallery backed by 2-tier thumbnails, password-locked albums, 30-day Trash recovery, batch ZIP downloads, Live Photos, video hover scrubbing, custom storage folders, optional RAID-1 drive mirroring, and instant local-network access from phones via QR code.

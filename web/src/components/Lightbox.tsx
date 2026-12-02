@@ -156,6 +156,9 @@ export function Lightbox({
     <div
       className="fixed inset-0 z-50 flex flex-col"
       style={{ background: 'var(--backdrop)', backdropFilter: 'blur(24px)' }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
       onTouchStart={(e) => setTouchStartX(e.touches[0].clientX)}
       onTouchEnd={(e) => {
         if (touchStartX === null || zoom > 1) return
@@ -166,7 +169,12 @@ export function Lightbox({
       }}
     >
       {/* Top Controls (Simple on mobile: filename + Info + Close) */}
-      <div className="flex items-center justify-between gap-2 p-3 sm:p-4 z-10">
+      <div
+        className="flex items-center justify-between gap-2 p-3 sm:p-4 z-10"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose()
+        }}
+      >
         <div className="glass-strong px-3 py-2 flex items-center gap-2.5 min-w-0">
           <span className="text-xs font-medium truncate max-w-[170px] sm:max-w-xs">{asset.origName}</span>
           <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-secondary)' }}>
@@ -254,9 +262,17 @@ export function Lightbox({
       )}
 
       {/* Main Media Stage + Details Drawer */}
-      <div className="flex-1 flex min-h-0 relative px-4 pb-4 gap-4">
+      <div
+        className="flex-1 flex min-h-0 relative px-4 pb-4 gap-4"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && zoom <= 1) onClose()
+        }}
+      >
         <div
           className="flex-1 relative flex items-center justify-center min-w-0 overflow-hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && zoom <= 1) onClose()
+          }}
           onWheel={handleImageWheel}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}

@@ -114,7 +114,13 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
 
       {/* File Preview Modal */}
       {preview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreview(null)
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}
+        >
           <div className="glass-strong p-5 w-full max-w-3xl max-h-[85vh] flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold truncate">{preview.origName}</span>
@@ -133,7 +139,13 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
 
       {/* General File Details & Full Metadata Modal */}
       {details && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDetails(null)
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}
+        >
           <div className="glass-strong p-6 w-full max-w-md max-h-[85vh] overflow-y-auto space-y-4 text-xs">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold truncate">{details.origName}</h3>
