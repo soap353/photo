@@ -1,0 +1,246 @@
+package media
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+)
+
+type ThumbJob struct {
+	AssetID     string
+	SHA256      string
+	Kind        string
+	StoragePath string
+	Orientation int
+}
+
+// ThumbPool runs a bounded number of thumbnail workers so bulk uploads never spike RAM on 4GB machines.
+type ThumbPool struct {
+	db        *sql.DB
+	thumbDir  string
+	ffmpeg    string
+	ffprobe   string
+	jobs      chan ThumbJob
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+}
+
+func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
+	thumbDir := filepath.Join(dataDir, "thumbs")
+	_ = os.MkdirAll(thumbDir, 0o755)
+	ffmpeg, _ := exec.LookPath("ffmpeg")
+	ffprobe, _ := exec.LookPath("ffprobe")
+	if workers < 1 {
+		workers = 2
+	}
+	p := &ThumbPool{
+		db:       db,
+		thumbDir: thumbDir,
+		ffmpeg:   ffmpeg,
+		ffprobe:  ffprobe,
+		jobs:     make(chan ThumbJob, 256),
+	}
+	for i := 0; i < workers; i++ {
+		p.wg.Add(1)
+		go p.worker()
+	}
+	return p
+}
+
+func (p *ThumbPool) HasFFmpeg() bool {
+	return p.ffmpeg != ""
+}
+
+func (p *ThumbPool) Enqueue(job ThumbJob) {
+	select {
+	case p.jobs <- job:
+	default:
+		// shortcut: drop if queue full (>256 pending); next startup/rescan can regenerate missing thumbs.
+		log.Printf("thumb queue full, skipping %s", job.AssetID)
+	}
+}
+
+func (p *ThumbPool) Close() {
+	p.closeOnce.Do(func() {
+		close(p.jobs)
+		p.wg.Wait()
+	})
+}
+
+func (p *ThumbPool) worker() {
+	defer p.wg.Done()
+	for job := range p.jobs {
+		if err := p.process(job); err != nil {
+			log.Printf("thumb error (%s): %v", job.AssetID, err)
+		}
+	}
+}
+
+func (p *ThumbPool) process(job ThumbJob) error {
+	// shortcut: JPEG thumbnails avoid CGO WebP encoder dependencies while staying fast and tiny (~25KB each).
+	outPath := filepath.Join(p.thumbDir, job.SHA256+".jpg")
+	if _, err := os.Stat(outPath); err == nil {
+		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ? WHERE id = ?`, outPath, job.AssetID)
+		return err
+	}
+
+	switch job.Kind {
+	case "image":
+		w, h, err := generateImageThumb(job.StoragePath, outPath, job.Orientation, 640)
+		if err != nil {
+			return err
+		}
+		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ?, width = COALESCE(NULLIF(width, 0), ?), height = COALESCE(NULLIF(height, 0), ?) WHERE id = ?`, outPath, w, h, job.AssetID)
+		return err
+
+	case "video":
+		if p.ffmpeg == "" {
+			return nil
+		}
+		dur := p.probeDuration(job.StoragePath)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, p.ffmpeg,
+			"-y", "-hide_banner", "-loglevel", "error",
+			"-ss", "00:00:01",
+			"-i", job.StoragePath,
+			"-vframes", "1",
+			"-vf", "scale=640:-2",
+			"-q:v", "4",
+			outPath,
+		)
+		if err := cmd.Run(); err != nil {
+			// Fallback to frame 0 for ultra-short videos (<1s)
+			cmd0 := exec.CommandContext(ctx, p.ffmpeg,
+				"-y", "-hide_banner", "-loglevel", "error",
+				"-i", job.StoragePath,
+				"-vframes", "1",
+				"-vf", "scale=640:-2",
+				"-q:v", "4",
+				outPath,
+			)
+			if err2 := cmd0.Run(); err2 != nil {
+				return fmt.Errorf("ffmpeg thumb: %w", err2)
+			}
+		}
+		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, duration_sec = ? WHERE id = ?`, outPath, dur, job.AssetID)
+		return err
+	}
+	return nil
+}
+
+func (p *ThumbPool) probeDuration(path string) float64 {
+	if p.ffprobe == "" {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, p.ffprobe,
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		path,
+	).Output()
+	if err != nil {
+		return 0
+	}
+	f, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	return f
+}
+
+func generateImageThumb(srcPath, dstPath string, orientation, maxDim int) (int, int, error) {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return 0, 0, err
+	}
+	img = applyOrientation(img, orientation)
+	b := img.Bounds()
+	origW, origH := b.Dx(), b.Dy()
+	if origW == 0 || origH == 0 {
+		return 0, 0, fmt.Errorf("empty image")
+	}
+
+	newW, newH := origW, origH
+	if origW > maxDim || origH > maxDim {
+		if origW >= origH {
+			newW = maxDim
+			newH = max(1, origH*maxDim/origW)
+		} else {
+			newH = maxDim
+			newW = max(1, origW*maxDim/origH)
+		}
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+
+	tmpPath := dstPath + ".tmp"
+	out, err := os.Create(tmpPath)
+	if err != nil {
+		return origW, origH, err
+	}
+	if err := jpeg.Encode(out, dst, &jpeg.Options{Quality: 82}); err != nil {
+		out.Close()
+		_ = os.Remove(tmpPath)
+		return origW, origH, err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return origW, origH, err
+	}
+	return origW, origH, os.Rename(tmpPath, dstPath)
+}
+
+func applyOrientation(src image.Image, orient int) image.Image {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	switch orient {
+	case 3: // 180
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(w-1-x, h-1-y, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	case 6: // 90 CW
+		dst := image.NewRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(h-1-y, x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	case 8: // 270 CW
+		dst := image.NewRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(y, w-1-x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	default:
+		return src
+	}
+}

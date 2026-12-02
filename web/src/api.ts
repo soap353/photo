@@ -1,0 +1,175 @@
+export interface StatusResponse {
+  setup: boolean
+  authMode: string
+  authenticated: boolean
+  hasFFmpeg: boolean
+  lanUrls: string[]
+  stats: {
+    total: number
+    photos: number
+    videos: number
+    files: number
+    bytes: number
+  }
+}
+
+export interface Asset {
+  id: string
+  kind: 'image' | 'video' | 'file'
+  origName: string
+  mime: string
+  sizeBytes: number
+  hasThumb: boolean
+  width: number
+  height: number
+  durationSec: number
+  takenAt: string
+  dateGroup: string // MM/DD/YYYY
+  cameraModel: string
+  exif: Record<string, unknown>
+  isFavorite: boolean
+  externalFolderId?: string
+  tags: string[]
+}
+
+export interface Album {
+  id: string
+  name: string
+  description: string
+  coverAssetId: string
+  isLocked: boolean
+  unlocked: boolean
+  hideFromTimeline: boolean
+  assetCount: number
+  createdAt: string
+}
+
+export interface ExternalFolder {
+  id: string
+  path: string
+  label: string
+  lastScannedAt?: string
+  assetCount: number
+}
+
+export interface ShareItem {
+  token: string
+  targetType: 'album' | 'asset'
+  targetId: string
+  hasPassword: boolean
+  expiresAt?: string
+  createdAt: string
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers || {}),
+    },
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`)
+  }
+  return data as T
+}
+
+export const api = {
+  status: () => req<StatusResponse>('/api/status'),
+  setup: (mode: 'password' | 'none', password: string) =>
+    req<{ ok: boolean }>('/api/setup', { method: 'POST', body: JSON.stringify({ mode, password }) }),
+  login: (password: string) =>
+    req<{ ok: boolean }>('/api/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  logout: () => req<{ ok: boolean }>('/api/logout', { method: 'POST' }),
+
+  listAssets: (params: { kind?: string; q?: string; favorite?: boolean; tag?: string } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.kind) sp.set('kind', params.kind)
+    if (params.q) sp.set('q', params.q)
+    if (params.favorite) sp.set('favorite', '1')
+    if (params.tag) sp.set('tag', params.tag)
+    return req<{ assets: Asset[] }>(`/api/assets?${sp.toString()}`)
+  },
+  patchAsset: (id: string, body: { isFavorite?: boolean; tags?: string[] }) =>
+    req<Asset>(`/api/assets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteAsset: (id: string) => req<{ ok: boolean }>(`/api/assets/${id}`, { method: 'DELETE' }),
+
+  uploadFiles: (
+    files: File[],
+    albumId: string | undefined,
+    onProgress: (pct: number) => void
+  ): Promise<{ uploaded: { id: string; duplicate: boolean; kind: string; origName: string }[] }> => {
+    return new Promise((resolve, reject) => {
+      const fd = new FormData()
+      for (const f of files) fd.append('files', f)
+      const xhr = new XMLHttpRequest()
+      const url = albumId ? `/api/assets/upload?album_id=${encodeURIComponent(albumId)}` : '/api/assets/upload'
+      xhr.open('POST', url)
+      xhr.withCredentials = true
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
+      }
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText)
+          if (xhr.status >= 200 && xhr.status < 300) resolve(data)
+          else reject(new Error(data.error || `Upload failed (${xhr.status})`))
+        } catch {
+          reject(new Error(`Upload failed (${xhr.status})`))
+        }
+      }
+      xhr.onerror = () => reject(new Error('Network error during upload'))
+      xhr.send(fd)
+    })
+  },
+
+  listAlbums: () => req<{ albums: Album[] }>('/api/albums'),
+  createAlbum: (body: { name: string; description?: string; password?: string; hideFromTimeline?: boolean }) =>
+    req<{ id: string }>('/api/albums', { method: 'POST', body: JSON.stringify(body) }),
+  updateAlbum: (id: string, body: { name?: string; description?: string; password?: string; hideFromTimeline?: boolean }) =>
+    req<{ ok: boolean }>(`/api/albums/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteAlbum: (id: string) => req<{ ok: boolean }>(`/api/albums/${id}`, { method: 'DELETE' }),
+  unlockAlbum: (id: string, password: string) =>
+    req<{ unlocked: boolean }>(`/api/albums/${id}/unlock`, { method: 'POST', body: JSON.stringify({ password }) }),
+  lockAlbum: (id: string) => req<{ locked: boolean }>(`/api/albums/${id}/lock`, { method: 'POST' }),
+  getAlbumAssets: (id: string) => req<{ album: Album; assets: Asset[] }>(`/api/albums/${id}/assets`),
+  addAlbumAssets: (id: string, assetIds: string[]) =>
+    req<{ ok: boolean }>(`/api/albums/${id}/assets`, { method: 'POST', body: JSON.stringify({ assetIds }) }),
+  removeAlbumAsset: (id: string, assetId: string) =>
+    req<{ ok: boolean }>(`/api/albums/${id}/assets/${assetId}`, { method: 'DELETE' }),
+
+  listTags: () => req<{ tags: { name: string; count: number }[] }>('/api/tags'),
+
+  listShares: () => req<{ shares: ShareItem[] }>('/api/shares'),
+  createShare: (body: { targetType: 'album' | 'asset'; targetId: string; password?: string; expiresInHours?: number }) =>
+    req<{ token: string; url: string }>('/api/shares', { method: 'POST', body: JSON.stringify(body) }),
+  deleteShare: (token: string) => req<{ ok: boolean }>(`/api/shares/${token}`, { method: 'DELETE' }),
+
+  getPublicShare: (token: string) =>
+    req<{ locked: boolean; title?: string; targetType: string; assets?: Asset[] }>(`/api/public/share/${token}`),
+  unlockPublicShare: (token: string, password: string) =>
+    req<{ ok: boolean }>(`/api/public/share/${token}/unlock`, { method: 'POST', body: JSON.stringify({ password }) }),
+
+  listExternal: () => req<{ folders: ExternalFolder[] }>('/api/external-folders'),
+  addExternal: (path: string, label: string) =>
+    req<{ id: string; added: number }>('/api/external-folders', { method: 'POST', body: JSON.stringify({ path, label }) }),
+  scanExternal: (id: string) => req<{ added: number }>(`/api/external-folders/${id}/scan`, { method: 'POST' }),
+  deleteExternal: (id: string) => req<{ ok: boolean }>(`/api/external-folders/${id}`, { method: 'DELETE' }),
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes === 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
+  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`
+}
+
+export function formatDuration(sec: number): string {
+  if (!sec || sec <= 0) return '0:00'
+  const m = Math.floor(sec / 60)
+  const s = Math.floor(sec % 60)
+  return `${m}:${s.toString().padStart(2, '0')}`
+}

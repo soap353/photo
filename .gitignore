@@ -1,0 +1,24 @@
+# Binaries & build artifacts
+luma
+luma.exe
+dist/
+*.exe
+
+# Local data directory
+luma-data/
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Frontend
+web/node_modules/
+web/dist/
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
