@@ -414,7 +414,7 @@ function LumaApp() {
                   </button>
 
                   {showFilterMenu && (
-                    <div className="glass-strong rounded-2xl p-4 w-64 absolute left-0 sm:left-auto sm:right-0 top-9 z-40 space-y-4 text-xs">
+                    <div className="glass-strong rounded-2xl p-4 w-64 max-w-[calc(100vw-2rem)] absolute right-0 top-9 z-40 space-y-4 text-xs">
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
                           Sort By
