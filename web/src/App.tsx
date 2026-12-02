@@ -200,12 +200,7 @@ function LumaApp() {
       <header className="sticky top-0 z-30 px-4 sm:px-6 pt-4 pb-2">
         <div className="max-w-6xl mx-auto glass rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="w-8 h-8 rounded-xl flex items-center justify-center font-semibold text-xs text-white shrink-0"
-              style={{ background: 'linear-gradient(135deg, #6da3ff, #a78bfa)' }}
-            >
-              L
-            </div>
+            <img src="/icon.svg" alt="Luma" className="w-8 h-8 rounded-xl shrink-0" />
             <span className="font-semibold tracking-tight text-sm">Luma</span>
             <button
               onClick={() => setShowSettings(true)}

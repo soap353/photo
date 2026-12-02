@@ -46,12 +46,7 @@ export function AuthGate({ isSetup, onSuccess }: Props) {
     <div className="min-h-screen flex items-center justify-center p-6">
       <div className="glass-strong rounded-3xl p-7 sm:p-8 w-full max-w-md space-y-6">
         <div className="flex items-center gap-3">
-          <div
-            className="w-10 h-10 rounded-2xl flex items-center justify-center font-semibold text-white text-base shrink-0"
-            style={{ background: 'linear-gradient(135deg, #6da3ff, #a78bfa)' }}
-          >
-            L
-          </div>
+          <img src="/icon.svg" alt="Luma" className="w-10 h-10 rounded-2xl shrink-0" />
           <div>
             <h1 className="text-lg font-semibold tracking-tight">Luma</h1>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
