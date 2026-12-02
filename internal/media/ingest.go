@@ -17,6 +17,7 @@ import (
 
 	"github.com/rwcarlsen/goexif/exif"
 	"github.com/soap353/photo/internal/auth"
+	"github.com/soap353/photo/internal/db"
 )
 
 type IngestResult struct {
@@ -38,8 +39,16 @@ func NewIngestor(db *sql.DB, dataDir string, thumbs *ThumbPool) *Ingestor {
 	return &Ingestor{db: db, dataDir: dataDir, thumbs: thumbs}
 }
 
-// SaveUpload streams r to a temp file, hashes SHA-256 for deduplication, extracts EXIF,
-// and moves it into <data>/library/MM/DD/YYYY/<filename>.
+func (in *Ingestor) PrimaryStorageDir() string {
+	return db.GetSetting(in.db, "storage_dir", filepath.Join(in.dataDir, "library"))
+}
+
+func (in *Ingestor) MirrorDir() string {
+	return strings.TrimSpace(db.GetSetting(in.db, "mirror_dir", ""))
+}
+
+// SaveUpload streams r to a temp file, hashes SHA-256 for optional deduplication, extracts EXIF,
+// stores in the configured primary folder (<MM/DD/YYYY> or <YYYY/MM>), and mirrors to RAID-1 drive if enabled.
 func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, error) {
 	origName = sanitizeFilename(origName)
 	tmpFile, err := os.CreateTemp(filepath.Join(in.dataDir, "tmp"), "up-*")
@@ -64,15 +73,18 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 	}
 
 	sum := hex.EncodeToString(hasher.Sum(nil))
+	dedupeEnabled := db.GetSetting(in.db, "dedupe_enabled", "true") != "false"
 
-	// Check SHA-256 deduplication
-	var existingID, existingKind, existingName string
-	err = in.db.QueryRow(`SELECT id, kind, orig_name FROM assets WHERE sha256 = ?`, sum).Scan(&existingID, &existingKind, &existingName)
-	if err == nil {
-		return &IngestResult{ID: existingID, Duplicate: true, Kind: existingKind, OrigName: existingName}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	// Check SHA-256 deduplication (ignoring soft-deleted trash items)
+	if dedupeEnabled {
+		var existingID, existingKind, existingName string
+		err = in.db.QueryRow(`SELECT id, kind, orig_name FROM assets WHERE sha256 = ? AND deleted_at IS NULL`, sum).Scan(&existingID, &existingKind, &existingName)
+		if err == nil {
+			return &IngestResult{ID: existingID, Duplicate: true, Kind: existingKind, OrigName: existingName}, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 
 	mimeType := detectMime(tmpPath, origName)
@@ -93,13 +105,17 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 		exifMap = meta
 	}
 
-	// Managed storage layout: MM/DD/YYYY/<filename>
-	relDir := filepath.Join(
-		takenAt.Format("01"),
-		takenAt.Format("02"),
-		takenAt.Format("2006"),
-	)
-	destDir := filepath.Join(in.dataDir, "library", relDir)
+	// Managed storage layout: MM/DD/YYYY (default) or YYYY/MM
+	folderFmt := db.GetSetting(in.db, "folder_format", "MM/DD/YYYY")
+	var relDir string
+	if folderFmt == "YYYY/MM" {
+		relDir = filepath.Join(takenAt.Format("2006"), takenAt.Format("01"))
+	} else {
+		relDir = filepath.Join(takenAt.Format("01"), takenAt.Format("02"), takenAt.Format("2006"))
+	}
+
+	primaryRoot := in.PrimaryStorageDir()
+	destDir := filepath.Join(primaryRoot, relDir)
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir library: %w", err)
 	}
@@ -109,18 +125,37 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 	}
 	cleanupTmp = false
 
+	// Optional RAID-1 Mirroring: copy to secondary drive in real time if mounted; non-fatal if disconnected.
+	if mDir := in.MirrorDir(); mDir != "" {
+		if info, err := os.Stat(mDir); err == nil && info.IsDir() {
+			mirrorDest := filepath.Join(mDir, relDir, filepath.Base(destPath))
+			_ = os.MkdirAll(filepath.Dir(mirrorDest), 0o755)
+			_ = copyFile(destPath, mirrorDest)
+		}
+	}
+
 	id := auth.RandomToken(12)
+	dbHash := sum
+	if !dedupeEnabled {
+		dbHash = sum + ":" + id
+	} else {
+		// If a soft-deleted trash item holds the same sha256, namespace the trashed one so re-upload succeeds
+		_, _ = in.db.Exec(`UPDATE assets SET sha256 = sha256 || ':trashed:' || id WHERE sha256 = ? AND deleted_at IS NOT NULL`, sum)
+	}
 	exifBytes, _ := json.Marshal(exifMap)
 
 	_, err = in.db.Exec(`
 		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, taken_at, camera_model, exif_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, sum, kind, origName, mimeType, n, destPath, takenAt, cameraModel, string(exifBytes),
+		id, dbHash, kind, origName, mimeType, n, destPath, takenAt, cameraModel, string(exifBytes),
 	)
 	if err != nil {
 		_ = os.Remove(destPath)
 		return nil, fmt.Errorf("insert asset: %w", err)
 	}
+
+	// Live / Motion Photo pairing (same base filename, photo + short .MOV/.MP4 clip)
+	in.pairLivePhoto(id, kind, origName)
 
 	if kind == "image" || kind == "video" {
 		in.thumbs.Enqueue(ThumbJob{
@@ -133,6 +168,167 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string) (*IngestResult, err
 	}
 
 	return &IngestResult{ID: id, Duplicate: false, Kind: kind, OrigName: origName}, nil
+}
+
+func (in *Ingestor) pairLivePhoto(id, kind, origName string) {
+	base := strings.ToLower(strings.TrimSuffix(origName, filepath.Ext(origName)))
+	if base == "" {
+		return
+	}
+	if kind == "image" {
+		var vidID string
+		err := in.db.QueryRow(`SELECT id FROM assets WHERE kind = 'video' AND deleted_at IS NULL AND LOWER(orig_name) LIKE ? LIMIT 1`, base+".%").Scan(&vidID)
+		if err == nil && vidID != "" {
+			_, _ = in.db.Exec(`UPDATE assets SET live_video_id = ? WHERE id = ?`, vidID, id)
+		}
+	} else if kind == "video" {
+		var imgID string
+		err := in.db.QueryRow(`SELECT id FROM assets WHERE kind = 'image' AND deleted_at IS NULL AND live_video_id = '' AND LOWER(orig_name) LIKE ? LIMIT 1`, base+".%").Scan(&imgID)
+		if err == nil && imgID != "" {
+			_, _ = in.db.Exec(`UPDATE assets SET live_video_id = ? WHERE id = ?`, id, imgID)
+		}
+	}
+}
+
+type MirrorSyncResult struct {
+	MirrorDir      string `json:"mirrorDir"`
+	Online         bool   `json:"online"`
+	Synced         int    `json:"synced"`
+	AlreadyPresent int    `json:"alreadyPresent"`
+	Failed         int    `json:"failed"`
+}
+
+// SyncMirror copies all managed non-deleted assets to the configured RAID-1 mirror drive.
+func (in *Ingestor) SyncMirror() MirrorSyncResult {
+	mDir := in.MirrorDir()
+	res := MirrorSyncResult{MirrorDir: mDir}
+	if mDir == "" {
+		return res
+	}
+	info, err := os.Stat(mDir)
+	if err != nil || !info.IsDir() {
+		return res
+	}
+	res.Online = true
+
+	primaryRoot := in.PrimaryStorageDir()
+	defaultRoot := filepath.Join(in.dataDir, "library")
+
+	rows, err := in.db.Query(`SELECT storage_path, taken_at, orig_name FROM assets WHERE external_folder_id IS NULL AND deleted_at IS NULL`)
+	if err != nil {
+		return res
+	}
+	type item struct {
+		path    string
+		takenAt time.Time
+		name    string
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.path, &it.takenAt, &it.name) == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+
+	for _, it := range items {
+		rel, err := filepath.Rel(primaryRoot, it.path)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			rel, err = filepath.Rel(defaultRoot, it.path)
+		}
+		if err != nil || strings.HasPrefix(rel, "..") {
+			rel = filepath.Join(it.takenAt.Format("01"), it.takenAt.Format("02"), it.takenAt.Format("2006"), filepath.Base(it.path))
+		}
+		dst := filepath.Join(mDir, rel)
+		if _, err := os.Stat(dst); err == nil {
+			res.AlreadyPresent++
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			res.Failed++
+			continue
+		}
+		if err := copyFile(it.path, dst); err != nil {
+			res.Failed++
+		} else {
+			res.Synced++
+		}
+	}
+	return res
+}
+
+func (in *Ingestor) RemoveMirroredFile(storagePath string) {
+	mDir := in.MirrorDir()
+	if mDir == "" {
+		return
+	}
+	for _, root := range []string{in.PrimaryStorageDir(), filepath.Join(in.dataDir, "library")} {
+		if rel, err := filepath.Rel(root, storagePath); err == nil && !strings.HasPrefix(rel, "..") {
+			_ = os.Remove(filepath.Join(mDir, rel))
+			return
+		}
+	}
+}
+
+// PurgeExpiredTrash permanently removes assets trashed more than 30 days ago.
+func (in *Ingestor) PurgeExpiredTrash() int {
+	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	rows, err := in.db.Query(`SELECT id, storage_path, thumb_path, sprite_path, external_folder_id FROM assets WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff)
+	if err != nil {
+		return 0
+	}
+	type row struct {
+		id, storage, thumb, sprite string
+		ext                        sql.NullString
+	}
+	var list []row
+	for rows.Next() {
+		var r row
+		if rows.Scan(&r.id, &r.storage, &r.thumb, &r.sprite, &r.ext) == nil {
+			list = append(list, r)
+		}
+	}
+	rows.Close()
+
+	for _, r := range list {
+		_, _ = in.db.Exec(`DELETE FROM assets WHERE id = ?`, r.id)
+		if !r.ext.Valid || r.ext.String == "" {
+			_ = os.Remove(r.storage)
+			in.RemoveMirroredFile(r.storage)
+		}
+		if r.thumb != "" {
+			_ = os.Remove(r.thumb)
+			_ = os.Remove(strings.TrimSuffix(r.thumb, ".jpg") + "_sm.jpg")
+		}
+		if r.sprite != "" {
+			_ = os.Remove(r.sprite)
+		}
+	}
+	return len(list)
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 // IndexExternalFile indexes an existing file on disk in-place without copying it.

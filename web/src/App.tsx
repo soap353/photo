@@ -1,25 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  CheckSquare,
   ChevronDown,
+  Download,
   FileText,
   FolderHeart,
+  FolderPlus,
   Heart,
   Image as ImageIcon,
   LogOut,
   Search,
   Settings,
   SlidersHorizontal,
+  Sparkles,
+  Tag,
+  Trash2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { Album, api, Asset, formatDuration, StatusResponse } from './api'
+import { Album, api, AppSettings, Asset, StatusResponse } from './api'
 import { AuthGate } from './components/AuthGate'
 import { Lightbox } from './components/Lightbox'
 import { AlbumsView } from './components/AlbumsView'
 import { FilesView } from './components/FilesView'
 import { SettingsModal } from './components/SettingsModal'
 import { PublicShareView } from './components/PublicShareView'
+import { MediaTile } from './components/MediaTile'
 
 type Tab = 'photos' | 'albums' | 'files'
 type MediaFilter = 'media' | 'image' | 'video' | 'favorites'
@@ -54,13 +62,13 @@ export default function App() {
 
 function LumaApp() {
   const [status, setStatus] = useState<StatusResponse | null>(null)
+  const [settings, setSettings] = useState<AppSettings | null>(null)
   const [tab, setTab] = useState<Tab>('photos')
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     localStorage.getItem('luma-theme') === 'light' ? 'light' : 'dark'
   )
 
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 640)
-  // cols = number of square tiles per row (higher = zoomed out, lower = zoomed in)
   const [cols, setCols] = useState<number>(() => {
     const saved = Number(localStorage.getItem('luma-zoom-cols'))
     if (saved >= 2 && saved <= 12) return saved
@@ -74,9 +82,17 @@ function LumaApp() {
   const [showFilterMenu, setShowFilterMenu] = useState(false)
 
   const [mediaAssets, setMediaAssets] = useState<Asset[]>([])
+  const [memories, setMemories] = useState<Asset[]>([])
   const [fileAssets, setFileAssets] = useState<Asset[]>([])
   const [albums, setAlbums] = useState<Album[]>([])
   const [tags, setTags] = useState<{ name: string; count: number }[]>([])
+
+  // Batch Multi-Select state
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null)
+  const [batchPicker, setBatchPicker] = useState<'album' | 'tag' | null>(null)
+  const [batchTagInput, setBatchTagInput] = useState('')
 
   const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number } | null>(null)
   const [showSettings, setShowSettings] = useState(false)
@@ -93,11 +109,11 @@ function LumaApp() {
   const pinchStartDist = useRef<number | null>(null)
   const pinchStartCols = useRef<number>(cols)
   const filterMenuRef = useRef<HTMLDivElement>(null)
+  const defaultsApplied = useRef(false)
 
   const minCols = 2
   const maxCols = isMobile ? 6 : 12
   const clampedCols = Math.min(maxCols, Math.max(minCols, cols))
-  // Use ultra-light 160px thumbnails when zoomed out; sharper 640px when zoomed in
   const useSmallThumb = isMobile ? clampedCols >= 4 : clampedCols >= 6
 
   const showToast = useCallback((msg: string) => {
@@ -122,7 +138,6 @@ function LumaApp() {
     localStorage.setItem('luma-theme', theme)
   }, [theme])
 
-  // Close filter dropdown on outside click
   useEffect(() => {
     if (!showFilterMenu) return
     const onClick = (e: MouseEvent) => {
@@ -134,22 +149,17 @@ function LumaApp() {
     return () => window.removeEventListener('mousedown', onClick)
   }, [showFilterMenu])
 
-  // Ctrl/Cmd + Wheel smooth zoom on the gallery
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
       if (tab !== 'photos' || lightbox || showSettings) return
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
-      setCols((c) => {
-        const next = e.deltaY > 0 ? c + 1 : c - 1
-        return Math.min(maxCols, Math.max(minCols, next))
-      })
+      setCols((c) => Math.min(maxCols, Math.max(minCols, e.deltaY > 0 ? c + 1 : c - 1)))
     }
     window.addEventListener('wheel', onWheel, { passive: false })
     return () => window.removeEventListener('wheel', onWheel)
   }, [tab, lightbox, showSettings, maxCols])
 
-  // Brief floating translucent date pill while scrolling the dense wall
   useEffect(() => {
     const onScroll = () => {
       if (tab !== 'photos' || mediaAssets.length === 0 || !gridRef.current) return
@@ -179,8 +189,23 @@ function LumaApp() {
     return s
   }, [])
 
+  const loadSettings = useCallback(async () => {
+    const cfg = await api.getSettings()
+    setSettings(cfg)
+    if (!defaultsApplied.current) {
+      defaultsApplied.current = true
+      if (!localStorage.getItem('luma-zoom-cols') && cfg.defaultZoom >= 2) {
+        setCols(cfg.defaultZoom)
+      }
+      if (cfg.defaultSort && cfg.defaultSort in SORT_LABELS) {
+        setSortBy(cfg.defaultSort as SortOption)
+      }
+    }
+    return cfg
+  }, [])
+
   const loadLibrary = useCallback(async () => {
-    const [mRes, fRes, aRes, tRes] = await Promise.all([
+    const [mRes, fRes, aRes, tRes, memRes] = await Promise.all([
       api.listAssets({
         kind: mediaFilter === 'favorites' ? 'media' : mediaFilter,
         favorite: mediaFilter === 'favorites',
@@ -191,16 +216,21 @@ function LumaApp() {
       api.listAssets({ kind: 'file', q: search, sort: sortBy }),
       api.listAlbums(),
       api.listTags(),
+      api.memories().catch(() => ({ date: '', count: 0, assets: [] })),
     ])
     setMediaAssets(mRes.assets)
     setFileAssets(fRes.assets)
     setAlbums(aRes.albums)
     setTags(tRes.tags)
+    setMemories(memRes.assets || [])
   }, [mediaFilter, search, activeTag, sortBy])
 
   useEffect(() => {
     loadStatus().then((s) => {
-      if (s.authenticated) loadLibrary()
+      if (s.authenticated) {
+        loadSettings()
+        loadLibrary()
+      }
     })
   }, [loadStatus])
 
@@ -216,9 +246,18 @@ function LumaApp() {
     if (arr.length === 0) return
     setUploadPct(1)
     try {
-      const res = await api.uploadFiles(arr, albumId, setUploadPct)
-      const added = res.uploaded.filter((u) => !u.duplicate).length
-      const dupes = res.uploaded.filter((u) => u.duplicate).length
+      const batchSize = Math.max(1, settings?.uploadConcurrency || 3)
+      let added = 0
+      let dupes = 0
+      for (let i = 0; i < arr.length; i += batchSize) {
+        const chunk = arr.slice(i, i + batchSize)
+        const res = await api.uploadFiles(chunk, albumId, (pct) => {
+          const overall = Math.round(((i + (pct / 100) * chunk.length) / arr.length) * 100)
+          setUploadPct(Math.max(1, overall))
+        })
+        added += res.uploaded.filter((u) => !u.duplicate).length
+        dupes += res.uploaded.filter((u) => u.duplicate).length
+      }
       const msg =
         dupes > 0
           ? `Uploaded ${added} new file(s) (${dupes} duplicate skipped)`
@@ -239,7 +278,58 @@ function LumaApp() {
     fileInputRef.current?.click()
   }
 
-  // Two-finger pinch-to-zoom on mobile touchscreens
+  function exitSelectMode() {
+    setSelectMode(false)
+    setSelectedIds(new Set())
+    setLastSelectedIdx(null)
+    setBatchPicker(null)
+  }
+
+  function toggleTileSelect(idx: number, shiftKey: boolean) {
+    const asset = mediaAssets[idx]
+    if (!asset) return
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (shiftKey && lastSelectedIdx !== null) {
+        const start = Math.min(lastSelectedIdx, idx)
+        const end = Math.max(lastSelectedIdx, idx)
+        for (let i = start; i <= end; i++) {
+          next.add(mediaAssets[i].id)
+        }
+      } else {
+        if (next.has(asset.id)) next.delete(asset.id)
+        else next.add(asset.id)
+      }
+      return next
+    })
+    setLastSelectedIdx(idx)
+  }
+
+  async function runBatch(action: string, extra?: { albumId?: string; tag?: string }) {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0) return
+    try {
+      await api.batchAssets({ action, assetIds: ids, ...extra })
+      showToast(`${action === 'trash' ? 'Moved to Trash' : 'Updated'} (${ids.length} item${ids.length === 1 ? '' : 's'})`)
+      exitSelectMode()
+      await Promise.all([loadStatus(), loadLibrary()])
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Batch action failed')
+    }
+  }
+
+  async function runBatchZip() {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0) return
+    try {
+      showToast(`Preparing ZIP (${ids.length} files)...`)
+      await api.downloadBatchZip(ids)
+      exitSelectMode()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ZIP download failed')
+    }
+  }
+
   function handleTouchStart(e: React.TouchEvent) {
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX
@@ -255,8 +345,7 @@ function LumaApp() {
       const dy = e.touches[0].clientY - e.touches[1].clientY
       const dist = Math.hypot(dx, dy)
       const ratio = pinchStartDist.current / Math.max(1, dist)
-      const next = Math.round(pinchStartCols.current * ratio)
-      setCols(Math.min(maxCols, Math.max(minCols, next)))
+      setCols(Math.min(maxCols, Math.max(minCols, Math.round(pinchStartCols.current * ratio))))
     }
   }
 
@@ -278,6 +367,7 @@ function LumaApp() {
         isSetup={status.setup}
         onSuccess={async () => {
           await loadStatus()
+          await loadSettings()
           await loadLibrary()
         }}
       />
@@ -320,16 +410,12 @@ function LumaApp() {
           <div className="flex items-center gap-2.5 min-w-0">
             <img src="/icon.svg" alt="Luma" className="w-7 h-7 rounded-lg shrink-0" />
             <span className="font-semibold tracking-tight text-sm">Luma</span>
-            <button
-              onClick={() => setShowSettings(true)}
-              className="btn-plain hidden md:inline-flex items-center gap-1.5 text-[11px] ml-1"
-            >
+            <button onClick={() => setShowSettings(true)} className="btn-plain hidden md:inline-flex items-center gap-1.5 text-[11px] ml-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
               {lanLabel}
             </button>
           </div>
 
-          {/* Desktop Plain Navigation */}
           <nav className="hidden sm:flex items-center gap-5 text-xs">
             {(
               [
@@ -342,7 +428,10 @@ function LumaApp() {
               return (
                 <button
                   key={key}
-                  onClick={() => setTab(key)}
+                  onClick={() => {
+                    setTab(key)
+                    exitSelectMode()
+                  }}
                   className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -352,13 +441,8 @@ function LumaApp() {
             })}
           </nav>
 
-          {/* Right Plain Actions (Theme moved to Settings) */}
           <div className="flex items-center gap-3.5">
-            <button
-              onClick={() => setShowSettings(true)}
-              title="Settings, Theme & Connect Phone"
-              className="btn-plain p-1 inline-flex items-center"
-            >
+            <button onClick={() => setShowSettings(true)} title="Settings, Storage, Trash & Cleanup" className="btn-plain p-1 inline-flex items-center">
               <Settings className="w-4 h-4" />
             </button>
             {status.authMode === 'password' && (
@@ -373,10 +457,7 @@ function LumaApp() {
                 <LogOut className="w-4 h-4" />
               </button>
             )}
-            <button
-              onClick={() => triggerUpload()}
-              className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5"
-            >
+            <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5">
               <Upload className="w-3.5 h-3.5" />
               <span>Upload</span>
             </button>
@@ -385,12 +466,12 @@ function LumaApp() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-2 pb-24 sm:pb-10">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-2 pb-28 sm:pb-12">
         {tab === 'photos' && (
           <div className="space-y-3">
-            {/* Compact Toolbar: Search + Filter/Sort Dropdown + Smooth Zoom Slider */}
+            {/* Compact Toolbar: Search + Filter/Sort + Select + Zoom Slider (no count number) */}
             <div className="flex flex-wrap items-center justify-between gap-3 py-1">
-              <div className="flex items-center gap-3 flex-1 min-w-[200px] max-w-md">
+              <div className="flex items-center gap-3 flex-1 min-w-[200px] max-w-lg">
                 <div className="glass rounded-xl px-3 py-1.5 flex items-center gap-2 flex-1">
                   <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
                   <input
@@ -497,15 +578,20 @@ function LumaApp() {
                     </div>
                   )}
                 </div>
+
+                {/* Plain Select Toggle */}
+                <button
+                  onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                  className={`btn-plain py-1.5 text-xs inline-flex items-center gap-1 whitespace-nowrap ${selectMode ? 'btn-accent' : ''}`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>{selectMode ? 'Done' : 'Select'}</span>
+                </button>
               </div>
 
-              {/* Smooth Zoom Control (Higher value = Zoomed In / Larger Tiles) */}
+              {/* Smooth Zoom Control */}
               <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                <button
-                  onClick={() => setCols((c) => Math.min(maxCols, c + 1))}
-                  title="Zoom out (more tiles)"
-                  className="btn-plain p-1"
-                >
+                <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} title="Zoom out (more tiles)" className="btn-plain p-1">
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
                 <input
@@ -518,20 +604,13 @@ function LumaApp() {
                   onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
                   className="w-24 sm:w-28 accent-[var(--accent)] cursor-pointer"
                 />
-                <button
-                  onClick={() => setCols((c) => Math.max(minCols, c - 1))}
-                  title="Zoom in (larger tiles)"
-                  className="btn-plain p-1"
-                >
+                <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} title="Zoom in (larger tiles)" className="btn-plain p-1">
                   <ZoomIn className="w-3.5 h-3.5" />
                 </button>
-                <span className="hidden sm:inline text-[11px] tabular-nums ml-1">
-                  {mediaAssets.length}
-                </span>
               </div>
             </div>
 
-            {/* Active Filter/Sort Summary Line */}
+            {/* Active Filter/Sort Summary */}
             {(mediaFilter !== 'media' || activeTag || sortBy !== 'taken_desc') && (
               <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 <span>{SORT_LABELS[sortBy]}</span>
@@ -550,13 +629,37 @@ function LumaApp() {
               </div>
             )}
 
+            {/* "On This Day" Memories Strip — ONLY shown when > 4 photos from that day */}
+            {memories.length > 4 && !search && mediaFilter === 'media' && !activeTag && (
+              <section className="glass rounded-2xl p-3 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                  <span>On This Day</span>
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {memories.map((m, idx) => (
+                    <div
+                      key={m.id}
+                      onClick={() => setLightbox({ assets: memories, index: idx })}
+                      className="w-20 h-20 shrink-0 overflow-hidden cursor-pointer relative"
+                    >
+                      <img src={`/api/assets/${m.id}/thumb?size=sm`} alt={m.origName} loading="lazy" className="w-full h-full object-cover" />
+                      <span className="absolute bottom-0.5 right-0.5 bg-black/60 text-white text-[9px] px-1">
+                        {m.dateGroup.slice(-4)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {/* Empty State or Dense Continuous Square Tile Wall */}
             {mediaAssets.length === 0 ? (
               <div className="glass rounded-3xl p-12 sm:p-16 text-center space-y-4">
                 <ImageIcon className="w-9 h-9 mx-auto opacity-45" />
                 <div className="text-base font-semibold">Your library is ready</div>
                 <p className="text-xs max-w-sm mx-auto" style={{ color: 'var(--text-secondary)' }}>
-                  Drag & drop photos or videos anywhere, tap Upload from your phone, or connect an existing folder in Settings.
+                  Drag & drop photos or videos anywhere, tap Upload from your phone, or configure storage folders in Settings.
                 </p>
                 <div className="flex items-center justify-center gap-5 pt-2 text-xs">
                   <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1">
@@ -574,34 +677,29 @@ function LumaApp() {
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
                 className="grid gap-[3px] select-none"
-                style={{
-                  gridTemplateColumns: `repeat(${clampedCols}, minmax(0, 1fr))`,
-                }}
+                style={{ gridTemplateColumns: `repeat(${clampedCols}, minmax(0, 1fr))` }}
               >
                 {mediaAssets.map((a, idx) => (
-                  <div
+                  <MediaTile
                     key={a.id}
-                    onClick={() => setLightbox({ assets: mediaAssets, index: idx })}
-                    className="dense-tile"
-                    title={`${a.origName} (${a.dateGroup})`}
-                  >
-                    <img
-                      src={useSmallThumb ? `/api/assets/${a.id}/thumb?size=sm` : `/api/assets/${a.id}/thumb`}
-                      alt={a.origName}
-                      loading="lazy"
-                      decoding="async"
-                    />
-                    {a.isFavorite && clampedCols <= 8 && (
-                      <div className="absolute top-1.5 right-1.5 pointer-events-none">
-                        <Heart className="w-3.5 h-3.5 drop-shadow" fill="#fb7185" color="#fb7185" />
-                      </div>
-                    )}
-                    {a.kind === 'video' && (
-                      <div className="absolute bottom-1 right-1 bg-black/55 text-white px-1.5 py-0.5 text-[10px] font-mono pointer-events-none">
-                        {clampedCols >= 8 ? '▶' : `▶ ${formatDuration(a.durationSec)}`}
-                      </div>
-                    )}
-                  </div>
+                    asset={a}
+                    useSmallThumb={useSmallThumb}
+                    clampedCols={clampedCols}
+                    selectMode={selectMode}
+                    selected={selectedIds.has(a.id)}
+                    onLongPress={() => {
+                      setSelectMode(true)
+                      toggleTileSelect(idx, false)
+                    }}
+                    onClick={(e) => {
+                      if (selectMode || e.shiftKey) {
+                        if (!selectMode) setSelectMode(true)
+                        toggleTileSelect(idx, e.shiftKey)
+                      } else {
+                        setLightbox({ assets: mediaAssets, index: idx })
+                      }
+                    }}
+                  />
                 ))}
               </div>
             )}
@@ -619,12 +717,7 @@ function LumaApp() {
         )}
 
         {tab === 'files' && (
-          <FilesView
-            files={fileAssets}
-            onUploadClick={() => triggerUpload()}
-            onRefresh={loadLibrary}
-            onToast={showToast}
-          />
+          <FilesView files={fileAssets} onUploadClick={() => triggerUpload()} onRefresh={loadLibrary} onToast={showToast} />
         )}
       </main>
 
@@ -635,7 +728,76 @@ function LumaApp() {
         </div>
       )}
 
-      {/* Mobile Floating Bottom Glass Navigation — Plain Buttons */}
+      {/* Batch Multi-Select Floating Action Bar */}
+      {selectMode && selectedIds.size > 0 && (
+        <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-strong rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-center gap-4 text-xs max-w-[95vw]">
+          <span className="font-semibold">{selectedIds.size} selected</span>
+          <button onClick={() => setBatchPicker((p) => (p === 'album' ? null : 'album'))} className="btn-plain inline-flex items-center gap-1">
+            <FolderPlus className="w-3.5 h-3.5" /> Album
+          </button>
+          <button onClick={() => setBatchPicker((p) => (p === 'tag' ? null : 'tag'))} className="btn-plain inline-flex items-center gap-1">
+            <Tag className="w-3.5 h-3.5" /> Tag
+          </button>
+          <button onClick={() => runBatch('favorite')} className="btn-plain inline-flex items-center gap-1">
+            <Heart className="w-3.5 h-3.5" /> Favorite
+          </button>
+          <button onClick={runBatchZip} className="btn-plain btn-accent inline-flex items-center gap-1">
+            <Download className="w-3.5 h-3.5" /> ZIP
+          </button>
+          <button onClick={() => runBatch('trash')} className="btn-plain btn-danger inline-flex items-center gap-1">
+            <Trash2 className="w-3.5 h-3.5" /> Trash
+          </button>
+          <button onClick={exitSelectMode} className="btn-plain p-0.5" title="Cancel">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Batch Album / Tag Popover */}
+      {batchPicker && selectMode && (
+        <div className="fixed bottom-32 sm:bottom-20 left-1/2 -translate-x-1/2 z-50 glass-strong rounded-2xl p-4 w-64 space-y-2.5 text-xs">
+          {batchPicker === 'album' ? (
+            <>
+              <div className="font-semibold">Add {selectedIds.size} item(s) to Album</div>
+              {albums.length === 0 ? (
+                <div style={{ color: 'var(--text-secondary)' }}>No albums yet.</div>
+              ) : (
+                <div className="flex flex-col items-start gap-1">
+                  {albums.map((al) => (
+                    <button key={al.id} onClick={() => runBatch('album', { albumId: al.id })} className="btn-plain py-1 w-full text-left">
+                      {al.name} {al.isLocked ? '🔒' : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (batchTagInput.trim()) {
+                  runBatch('tag', { tag: batchTagInput.trim() })
+                  setBatchTagInput('')
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                autoFocus
+                value={batchTagInput}
+                onChange={(e) => setBatchTagInput(e.target.value)}
+                placeholder="Tag name..."
+                className="glass-input flex-1 px-2.5 py-1.5 rounded-xl text-xs outline-none"
+              />
+              <button type="submit" className="btn-plain btn-accent py-1">
+                Apply
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* Mobile Floating Bottom Glass Navigation */}
       <nav className="sm:hidden fixed bottom-4 inset-x-4 z-30">
         <div className="glass-strong rounded-2xl px-4 py-2.5 flex items-center justify-around text-xs">
           {(
@@ -647,11 +809,7 @@ function LumaApp() {
           ).map(([key, label, Icon]) => {
             const active = tab === key
             return (
-              <button
-                key={key}
-                onClick={() => setTab(key)}
-                className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}
-              >
+              <button key={key} onClick={() => setTab(key)} className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}>
                 <Icon className="w-4 h-4" />
                 <span>{label}</span>
               </button>
@@ -660,17 +818,14 @@ function LumaApp() {
         </div>
       </nav>
 
-      {/* Drag & Drop Fullscreen Overlay */}
+      {/* Drag & Drop Overlay */}
       {dragging && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6 pointer-events-none"
-          style={{ background: 'var(--backdrop)', backdropFilter: 'blur(16px)' }}
-        >
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-6 pointer-events-none" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(16px)' }}>
           <div className="glass-strong rounded-3xl p-10 text-center space-y-2 border-2 border-dashed" style={{ borderColor: 'var(--accent)' }}>
             <Upload className="w-9 h-9 mx-auto" style={{ color: 'var(--accent)' }} />
             <div className="text-base font-semibold">Drop files to upload to Luma</div>
             <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Photos, videos, or any file · Auto-sorted into MM/DD/YYYY with deduplication
+              Stored in your configured folder · Optional RAID-1 mirror & deduplication
             </div>
           </div>
         </div>
@@ -722,7 +877,7 @@ function LumaApp() {
         />
       )}
 
-      {/* Settings / Theme / Connect Modal */}
+      {/* Expanded Settings Modal */}
       {showSettings && (
         <SettingsModal
           status={status}
@@ -731,6 +886,7 @@ function LumaApp() {
           onClose={() => setShowSettings(false)}
           onLibraryChanged={() => {
             loadStatus()
+            loadSettings()
             loadLibrary()
           }}
           onToast={showToast}

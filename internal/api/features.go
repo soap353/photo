@@ -1,0 +1,504 @@
+package api
+
+import (
+	"archive/zip"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/soap353/photo/internal/auth"
+	"github.com/soap353/photo/internal/db"
+)
+
+func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/assets/{id}/sprite", s.requireAuth(s.handleServeSprite))
+	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
+	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
+
+	mux.HandleFunc("GET /api/memories", s.requireAuth(s.handleMemories))
+	mux.HandleFunc("GET /api/cleanup", s.requireAuth(s.handleCleanup))
+
+	mux.HandleFunc("GET /api/trash", s.requireAuth(s.handleListTrash))
+	mux.HandleFunc("POST /api/trash/{id}/restore", s.requireAuth(s.handleRestoreTrash))
+	mux.HandleFunc("DELETE /api/trash/{id}", s.requireAuth(s.handlePermanentDelete))
+	mux.HandleFunc("POST /api/trash/empty", s.requireAuth(s.handleEmptyTrash))
+
+	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
+	mux.HandleFunc("PATCH /api/settings", s.requireAuth(s.handlePatchSettings))
+	mux.HandleFunc("POST /api/settings/auth", s.requireAuth(s.handleChangeAuth))
+	mux.HandleFunc("POST /api/settings/mirror/sync", s.requireAuth(s.handleSyncMirror))
+	mux.HandleFunc("POST /api/settings/thumbs/regenerate", s.requireAuth(s.handleRegenerateThumbs))
+	mux.HandleFunc("POST /api/settings/thumbs/clear", s.requireAuth(s.handleClearThumbs))
+	mux.HandleFunc("GET /api/settings/disk", s.requireAuth(s.handleDiskStats))
+}
+
+func (s *Server) handleServeSprite(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canAccessAsset(r, id) {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	var spritePath string
+	if err := s.db.QueryRow(`SELECT sprite_path FROM assets WHERE id = ?`, id).Scan(&spritePath); err != nil || spritePath == "" {
+		writeErr(w, http.StatusNotFound, "no sprite")
+		return
+	}
+	f, err := os.Open(spritePath)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "sprite missing")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "stat failed")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=604800")
+	http.ServeContent(w, r, "sprite.jpg", info.ModTime(), f)
+}
+
+// --- Batch Operations ---
+
+func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Action   string   `json:"action"` // favorite | unfavorite | trash | album | tag
+		AssetIDs []string `json:"assetIds"`
+		AlbumID  string   `json:"albumId"`
+		Tag      string   `json:"tag"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if len(body.AssetIDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"affected": 0})
+		return
+	}
+
+	switch body.Action {
+	case "favorite", "unfavorite":
+		val := 1
+		if body.Action == "unfavorite" {
+			val = 0
+		}
+		for _, id := range body.AssetIDs {
+			_, _ = s.db.Exec(`UPDATE assets SET is_favorite = ? WHERE id = ?`, val, id)
+		}
+	case "trash":
+		now := time.Now().UTC()
+		for _, id := range body.AssetIDs {
+			_, _ = s.db.Exec(`UPDATE assets SET deleted_at = ? WHERE id = ?`, now, id)
+		}
+	case "album":
+		if body.AlbumID == "" {
+			writeErr(w, http.StatusBadRequest, "albumId required")
+			return
+		}
+		for _, id := range body.AssetIDs {
+			_, _ = s.db.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, body.AlbumID, id)
+		}
+	case "tag":
+		name := strings.TrimSpace(body.Tag)
+		if name == "" {
+			writeErr(w, http.StatusBadRequest, "tag required")
+			return
+		}
+		var tagID string
+		err := s.db.QueryRow(`SELECT id FROM tags WHERE LOWER(name) = LOWER(?)`, name).Scan(&tagID)
+		if errors.Is(err, sql.ErrNoRows) {
+			tagID = auth.RandomToken(8)
+			_, _ = s.db.Exec(`INSERT INTO tags(id, name) VALUES (?, ?)`, tagID, name)
+		}
+		for _, id := range body.AssetIDs {
+			_, _ = s.db.Exec(`INSERT OR IGNORE INTO asset_tags(asset_id, tag_id) VALUES (?, ?)`, id, tagID)
+		}
+	default:
+		writeErr(w, http.StatusBadRequest, "unknown batch action")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"affected": len(body.AssetIDs)})
+}
+
+func (s *Server) handleBatchZip(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AssetIDs []string `json:"assetIds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.AssetIDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "assetIds required")
+		return
+	}
+
+	type fileRec struct {
+		path, name string
+	}
+	var files []fileRec
+	for _, id := range body.AssetIDs {
+		if !s.canAccessAsset(r, id) {
+			continue
+		}
+		var p, n string
+		if s.db.QueryRow(`SELECT storage_path, orig_name FROM assets WHERE id = ? AND deleted_at IS NULL`, id).Scan(&p, &n) == nil {
+			files = append(files, fileRec{p, n})
+		}
+	}
+	if len(files) == 0 {
+		writeErr(w, http.StatusNotFound, "no accessible files")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="luma-selection-%s.zip"`, time.Now().Format("01-02-2006")))
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+
+	usedNames := map[string]int{}
+	for _, rec := range files {
+		f, err := os.Open(rec.path)
+		if err != nil {
+			continue
+		}
+		name := rec.name
+		if c := usedNames[name]; c > 0 {
+			ext := filepath.Ext(name)
+			name = fmt.Sprintf("%s_%d%s", strings.TrimSuffix(name, ext), c, ext)
+		}
+		usedNames[rec.name]++
+
+		// Store without heavy deflate on already-compressed media (fast + zero CPU/RAM spike)
+		hdr := &zip.FileHeader{Name: name, Method: zip.Store, Modified: time.Now()}
+		entry, err := zw.CreateHeader(hdr)
+		if err == nil {
+			_, _ = io.Copy(entry, f)
+		}
+		f.Close()
+	}
+}
+
+// --- "On This Day" Memories ---
+
+func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	mmdd := now.Format("01-02")
+	curYear := now.Format("2006")
+
+	assets, err := s.queryAssets(`
+		SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+		FROM assets a
+		WHERE a.deleted_at IS NULL
+		  AND a.kind IN ('image', 'video')
+		  AND strftime('%m-%d', a.taken_at) = ?
+		  AND strftime('%Y', a.taken_at) < ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM album_assets aa JOIN albums al ON al.id = aa.album_id
+			WHERE aa.asset_id = a.id AND al.password_hash != '' AND al.hide_from_timeline = 1
+		  )
+		ORDER BY a.taken_at DESC LIMIT 40`, mmdd, curYear)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"date":   now.Format("01/02"),
+		"count":  len(assets),
+		"assets": assets,
+	})
+}
+
+// --- Trash / 30-Day Soft Delete ---
+
+func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(`
+		SELECT id, kind, orig_name, size_bytes, deleted_at
+		FROM assets WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, kind, name string
+		var size int64
+		var delAt time.Time
+		if rows.Scan(&id, &kind, &name, &size, &delAt) == nil {
+			daysLeft := 30 - int(time.Since(delAt).Hours()/24)
+			if daysLeft < 0 {
+				daysLeft = 0
+			}
+			out = append(out, map[string]any{
+				"id":        id,
+				"kind":      kind,
+				"origName":  name,
+				"sizeBytes": size,
+				"deletedAt": delAt.UTC().Format(time.RFC3339),
+				"daysLeft":  daysLeft,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, err := s.db.Exec(`UPDATE assets SET deleted_at = NULL WHERE id = ?`, id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) permanentDeleteAsset(id string) {
+	var storagePath, thumbPath, spritePath string
+	var extID sql.NullString
+	err := s.db.QueryRow(`SELECT storage_path, thumb_path, sprite_path, external_folder_id FROM assets WHERE id = ?`, id).Scan(&storagePath, &thumbPath, &spritePath, &extID)
+	if err != nil {
+		return
+	}
+	_, _ = s.db.Exec(`DELETE FROM assets WHERE id = ?`, id)
+	if !extID.Valid || extID.String == "" {
+		_ = os.Remove(storagePath)
+		s.ingestor.RemoveMirroredFile(storagePath)
+	}
+	if thumbPath != "" {
+		_ = os.Remove(thumbPath)
+		_ = os.Remove(strings.TrimSuffix(thumbPath, ".jpg") + "_sm.jpg")
+	}
+	if spritePath != "" {
+		_ = os.Remove(spritePath)
+	}
+}
+
+func (s *Server) handlePermanentDelete(w http.ResponseWriter, r *http.Request) {
+	s.permanentDeleteAsset(r.PathValue("id"))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(`SELECT id FROM assets WHERE deleted_at IS NOT NULL`)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		s.permanentDeleteAsset(id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": len(ids)})
+}
+
+// --- Cleanup Manager (Largest Files & Near-Duplicates) ---
+
+func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
+	largest, _ := s.queryAssets(`
+		SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
+		FROM assets WHERE deleted_at IS NULL ORDER BY size_bytes DESC LIMIT 20`)
+
+	// Near-duplicates: same orig_name (case-insensitive) OR identical non-zero file size
+	nearDupes, _ := s.queryAssets(`
+		SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
+		FROM assets
+		WHERE deleted_at IS NULL AND (
+			LOWER(orig_name) IN (
+				SELECT LOWER(orig_name) FROM assets WHERE deleted_at IS NULL GROUP BY LOWER(orig_name) HAVING COUNT(*) > 1
+			)
+			OR size_bytes IN (
+				SELECT size_bytes FROM assets WHERE deleted_at IS NULL AND size_bytes > 10240 GROUP BY size_bytes HAVING COUNT(*) > 1
+			)
+		)
+		ORDER BY size_bytes DESC, LOWER(orig_name) ASC LIMIT 40`)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"largest":        largest,
+		"nearDuplicates": nearDupes,
+	})
+}
+
+// --- Settings, Storage, RAID-1 Mirror & Maintenance ---
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	conc, _ := strconv.Atoi(db.GetSetting(s.db, "upload_concurrency", "3"))
+	defZoom, _ := strconv.Atoi(db.GetSetting(s.db, "default_zoom", "7"))
+	mode, _ := s.auth.AuthMode()
+
+	mDir := s.ingestor.MirrorDir()
+	mirrorOnline := false
+	if mDir != "" {
+		if info, err := os.Stat(mDir); err == nil && info.IsDir() {
+			mirrorOnline = true
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"storageDir":        s.ingestor.PrimaryStorageDir(),
+		"mirrorDir":         mDir,
+		"mirrorOnline":      mirrorOnline,
+		"folderFormat":      db.GetSetting(s.db, "folder_format", "MM/DD/YYYY"),
+		"dedupeEnabled":     db.GetSetting(s.db, "dedupe_enabled", "true") != "false",
+		"uploadConcurrency": conc,
+		"defaultZoom":       defZoom,
+		"defaultSort":       db.GetSetting(s.db, "default_sort", "taken_desc"),
+		"authMode":          mode,
+		"cliNoAuth":         s.auth.NoAuth(),
+	})
+}
+
+func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		StorageDir        *string `json:"storageDir"`
+		MirrorDir         *string `json:"mirrorDir"`
+		FolderFormat      *string `json:"folderFormat"`
+		DedupeEnabled     *bool   `json:"dedupeEnabled"`
+		UploadConcurrency *int    `json:"uploadConcurrency"`
+		DefaultZoom       *int    `json:"defaultZoom"`
+		DefaultSort       *string `json:"defaultSort"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if body.StorageDir != nil {
+		p := strings.TrimSpace(*body.StorageDir)
+		if p != "" {
+			clean := filepath.Clean(p)
+			if err := os.MkdirAll(clean, 0o755); err != nil {
+				writeErr(w, http.StatusBadRequest, "cannot access/create storage folder: "+err.Error())
+				return
+			}
+			_ = db.SetSetting(s.db, "storage_dir", clean)
+		}
+	}
+	if body.MirrorDir != nil {
+		p := strings.TrimSpace(*body.MirrorDir)
+		if p == "" {
+			_ = db.SetSetting(s.db, "mirror_dir", "")
+		} else {
+			clean := filepath.Clean(p)
+			if err := os.MkdirAll(clean, 0o755); err != nil {
+				writeErr(w, http.StatusBadRequest, "cannot access/create mirror folder: "+err.Error())
+				return
+			}
+			_ = db.SetSetting(s.db, "mirror_dir", clean)
+		}
+	}
+	if body.FolderFormat != nil {
+		if *body.FolderFormat == "MM/DD/YYYY" || *body.FolderFormat == "YYYY/MM" {
+			_ = db.SetSetting(s.db, "folder_format", *body.FolderFormat)
+		}
+	}
+	if body.DedupeEnabled != nil {
+		if *body.DedupeEnabled {
+			_ = db.SetSetting(s.db, "dedupe_enabled", "true")
+		} else {
+			_ = db.SetSetting(s.db, "dedupe_enabled", "false")
+		}
+	}
+	if body.UploadConcurrency != nil {
+		c := *body.UploadConcurrency
+		if c < 1 {
+			c = 1
+		}
+		if c > 8 {
+			c = 8
+		}
+		_ = db.SetSetting(s.db, "upload_concurrency", strconv.Itoa(c))
+	}
+	if body.DefaultZoom != nil {
+		z := *body.DefaultZoom
+		if z < 2 {
+			z = 2
+		}
+		if z > 12 {
+			z = 12
+		}
+		_ = db.SetSetting(s.db, "default_zoom", strconv.Itoa(z))
+	}
+	if body.DefaultSort != nil && *body.DefaultSort != "" {
+		_ = db.SetSetting(s.db, "default_sort", *body.DefaultSort)
+	}
+	s.handleGetSettings(w, r)
+}
+
+func (s *Server) handleChangeAuth(w http.ResponseWriter, r *http.Request) {
+	if s.auth.NoAuth() {
+		writeErr(w, http.StatusBadRequest, "server was started with --no-auth flag; restart without --no-auth to manage login")
+		return
+	}
+	var body struct {
+		Mode        string `json:"mode"` // password | none
+		NewPassword string `json:"newPassword"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.auth.Setup(body.Mode, body.NewPassword); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Mode == "password" {
+		_, _ = s.auth.CreateSession(w)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSyncMirror(w http.ResponseWriter, r *http.Request) {
+	res := s.ingestor.SyncMirror()
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRegenerateThumbs(w http.ResponseWriter, r *http.Request) {
+	queued := s.thumbs.RegenerateMissing()
+	writeJSON(w, http.StatusOK, map[string]any{"queued": queued})
+}
+
+func (s *Server) handleClearThumbs(w http.ResponseWriter, r *http.Request) {
+	removed, err := s.thumbs.ClearAll()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+}
+
+func (s *Server) handleDiskStats(w http.ResponseWriter, r *http.Request) {
+	var photosBytes, videosBytes, filesBytes, trashBytes int64
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM assets WHERE deleted_at IS NULL AND kind = 'image'`).Scan(&photosBytes)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM assets WHERE deleted_at IS NULL AND kind = 'video'`).Scan(&videosBytes)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM assets WHERE deleted_at IS NULL AND kind = 'file'`).Scan(&filesBytes)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM assets WHERE deleted_at IS NOT NULL`).Scan(&trashBytes)
+
+	var thumbsBytes int64
+	if entries, err := os.ReadDir(s.thumbs.ThumbDir()); err == nil {
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && !info.IsDir() {
+				thumbsBytes += info.Size()
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"photosBytes": photosBytes,
+		"videosBytes": videosBytes,
+		"filesBytes":  filesBytes,
+		"trashBytes":  trashBytes,
+		"thumbsBytes": thumbsBytes,
+	})
+}

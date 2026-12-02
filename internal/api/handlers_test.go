@@ -290,3 +290,91 @@ func TestSortOptionsAndSmallThumb(t *testing.T) {
 		t.Fatalf("expected 200 for sm thumb, got %d", tRR.Code)
 	}
 }
+
+func TestCustomStorageRAIDMirrorAndTrash(t *testing.T) {
+	h, _, cleanup := setupTestServer(t, true)
+	defer cleanup()
+
+	customDir := t.TempDir()
+	mirrorDir := t.TempDir()
+
+	// Configure custom primary storage folder & RAID-1 mirror folder via Settings API
+	patchBody, _ := json.Marshal(map[string]any{
+		"storageDir": customDir,
+		"mirrorDir":  mirrorDir,
+	})
+	pReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewReader(patchBody))
+	pRR := httptest.NewRecorder()
+	h.ServeHTTP(pRR, pReq)
+	if pRR.Code != http.StatusOK {
+		t.Fatalf("patch settings: %d %s", pRR.Code, pRR.Body.String())
+	}
+
+	// Upload photo — should land in BOTH customDir and mirrorDir
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("files", "mirrored.png")
+	_, _ = fw.Write(makeTestPNG(t, 99, 180, 220))
+	mw.Close()
+	upReq := httptest.NewRequest(http.MethodPost, "/api/assets/upload", &body)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRR := httptest.NewRecorder()
+	h.ServeHTTP(upRR, upReq)
+	var upOut struct {
+		Uploaded []struct{ ID string } `json:"uploaded"`
+	}
+	_ = json.Unmarshal(upRR.Body.Bytes(), &upOut)
+	id := upOut.Uploaded[0].ID
+
+	findFile := func(root, name string) bool {
+		found := false
+		_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+			if err == nil && !info.IsDir() && strings.HasSuffix(p, name) {
+				found = true
+			}
+			return nil
+		})
+		return found
+	}
+	if !findFile(customDir, "mirrored.png") {
+		t.Fatalf("expected file in custom primary storage dir")
+	}
+	if !findFile(mirrorDir, "mirrored.png") {
+		t.Fatalf("expected file mirrored in RAID-1 mirror dir")
+	}
+
+	// Soft-delete -> moves to Trash (excluded from /api/assets, visible in /api/trash)
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/assets/"+id, nil)
+	delRR := httptest.NewRecorder()
+	h.ServeHTTP(delRR, delReq)
+	if delRR.Code != http.StatusOK {
+		t.Fatalf("soft delete failed: %d", delRR.Code)
+	}
+
+	trReq := httptest.NewRequest(http.MethodGet, "/api/trash", nil)
+	trRR := httptest.NewRecorder()
+	h.ServeHTTP(trRR, trReq)
+	var trOut struct {
+		Items []struct{ ID string } `json:"items"`
+	}
+	_ = json.Unmarshal(trRR.Body.Bytes(), &trOut)
+	if len(trOut.Items) != 1 || trOut.Items[0].ID != id {
+		t.Fatalf("expected 1 trashed item, got %+v", trOut.Items)
+	}
+
+	// Restore from Trash
+	resReq := httptest.NewRequest(http.MethodPost, "/api/trash/"+id+"/restore", nil)
+	resRR := httptest.NewRecorder()
+	h.ServeHTTP(resRR, resReq)
+	if resRR.Code != http.StatusOK {
+		t.Fatalf("restore failed: %d", resRR.Code)
+	}
+
+	// Batch ZIP download
+	zipReq := httptest.NewRequest(http.MethodPost, "/api/assets/batch/zip", strings.NewReader(`{"assetIds":["`+id+`"]}`))
+	zipRR := httptest.NewRecorder()
+	h.ServeHTTP(zipRR, zipReq)
+	if zipRR.Code != http.StatusOK || zipRR.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("batch zip failed: %d %s", zipRR.Code, zipRR.Header().Get("Content-Type"))
+	}
+}

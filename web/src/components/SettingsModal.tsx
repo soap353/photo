@@ -1,7 +1,30 @@
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import { FolderPlus, Link2, Moon, RefreshCw, Smartphone, Sun, Trash2, X } from 'lucide-react'
-import { api, ExternalFolder, formatBytes, ShareItem, StatusResponse } from '../api'
+import {
+  Copy,
+  FolderPlus,
+  HardDrive,
+  Link2,
+  Lock,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Smartphone,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react'
+import {
+  api,
+  AppSettings,
+  Asset,
+  DiskStats,
+  ExternalFolder,
+  formatBytes,
+  ShareItem,
+  StatusResponse,
+  TrashItem,
+} from '../api'
 
 interface Props {
   status: StatusResponse
@@ -12,25 +35,102 @@ interface Props {
   onToast: (msg: string) => void
 }
 
+type SettingsTab = 'general' | 'storage' | 'trash' | 'cleanup'
+
 export function SettingsModal({ status, theme, onThemeChange, onClose, onLibraryChanged, onToast }: Props) {
+  const [subTab, setSubTab] = useState<SettingsTab>('general')
   const [qrDataUrl, setQrDataUrl] = useState('')
+
+  const [cfg, setCfg] = useState<AppSettings | null>(null)
+  const [disk, setDisk] = useState<DiskStats | null>(null)
   const [folders, setFolders] = useState<ExternalFolder[]>([])
   const [shares, setShares] = useState<ShareItem[]>([])
+  const [trash, setTrash] = useState<TrashItem[]>([])
+  const [cleanup, setCleanup] = useState<{ largest: Asset[]; nearDuplicates: Asset[] }>({ largest: [], nearDuplicates: [] })
+
+  // Form inputs
+  const [storageDir, setStorageDir] = useState('')
+  const [mirrorDir, setMirrorDir] = useState('')
   const [extPath, setExtPath] = useState('')
   const [extLabel, setExtLabel] = useState('')
+  const [authModeInput, setAuthModeInput] = useState<'password' | 'none'>('password')
+  const [newPassword, setNewPassword] = useState('')
   const [busy, setBusy] = useState(false)
 
   const primaryLan = status.lanUrls[0] || window.location.origin
 
   useEffect(() => {
-    QRCode.toDataURL(primaryLan, { width: 180, margin: 1 }).then(setQrDataUrl).catch(() => {})
-    loadData()
+    QRCode.toDataURL(primaryLan, { width: 160, margin: 1 }).then(setQrDataUrl).catch(() => {})
+    loadAll()
   }, [primaryLan])
 
-  async function loadData() {
-    const [fRes, sRes] = await Promise.all([api.listExternal(), api.listShares()])
+  async function loadAll() {
+    const [sCfg, dStats, fRes, shRes, trRes, clRes] = await Promise.all([
+      api.getSettings(),
+      api.diskStats(),
+      api.listExternal(),
+      api.listShares(),
+      api.listTrash(),
+      api.cleanup(),
+    ])
+    setCfg(sCfg)
+    setStorageDir(sCfg.storageDir)
+    setMirrorDir(sCfg.mirrorDir)
+    setAuthModeInput(sCfg.authMode === 'none' ? 'none' : 'password')
+    setDisk(dStats)
     setFolders(fRes.folders)
-    setShares(sRes.shares)
+    setShares(shRes.shares)
+    setTrash(trRes.items)
+    setCleanup(clRes)
+  }
+
+  async function savePatch(patch: Partial<AppSettings>, msg = 'Settings saved') {
+    setBusy(true)
+    try {
+      const updated = await api.patchSettings(patch)
+      setCfg(updated)
+      setStorageDir(updated.storageDir)
+      setMirrorDir(updated.mirrorDir)
+      onLibraryChanged()
+      onToast(msg)
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Save failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveAuth(e: React.FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await api.changeAuth(authModeInput, newPassword)
+      setNewPassword('')
+      await loadAll()
+      onLibraryChanged()
+      onToast(authModeInput === 'none' ? 'Switched to Trusted LAN mode' : 'Master passcode updated')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Auth update failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function syncMirror() {
+    setBusy(true)
+    try {
+      const res = await api.syncMirror()
+      if (!res.online) {
+        onToast('Mirror drive is currently offline or not configured')
+      } else {
+        onToast(`Mirror synced: ${res.synced} copied, ${res.alreadyPresent} up-to-date${res.failed ? `, ${res.failed} failed` : ''}`)
+      }
+      await loadAll()
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Mirror sync failed')
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function addFolder(e: React.FormEvent) {
@@ -41,7 +141,7 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
       const res = await api.addExternal(extPath.trim(), extLabel.trim())
       setExtPath('')
       setExtLabel('')
-      await loadData()
+      await loadAll()
       onLibraryChanged()
       onToast(`Folder added — indexed ${res.added} file(s)`)
     } catch (err) {
@@ -55,11 +155,9 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
     setBusy(true)
     try {
       const res = await api.scanExternal(id)
-      await loadData()
+      await loadAll()
       onLibraryChanged()
       onToast(`Rescan complete — ${res.added} new file(s)`)
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Scan failed')
     } finally {
       setBusy(false)
     }
@@ -68,150 +166,491 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
   async function removeFolder(id: string) {
     if (!confirm('Remove external folder from Luma? (Original files on disk are never deleted.)')) return
     await api.deleteExternal(id)
-    await loadData()
+    await loadAll()
     onLibraryChanged()
     onToast('External folder removed')
   }
 
-  async function revokeShare(token: string) {
-    await api.deleteShare(token)
-    await loadData()
-    onToast('Share link revoked')
+  async function restoreItem(id: string) {
+    await api.restoreTrash(id)
+    await loadAll()
+    onLibraryChanged()
+    onToast('Restored from Trash')
+  }
+
+  async function deleteForever(id: string) {
+    if (!confirm('Permanently delete this file from disk?')) return
+    await api.deleteTrashPermanent(id)
+    await loadAll()
+    onLibraryChanged()
+    onToast('Permanently deleted')
+  }
+
+  async function emptyTrash() {
+    if (!confirm(`Permanently delete all ${trash.length} trashed item(s)?`)) return
+    const res = await api.emptyTrash()
+    await loadAll()
+    onLibraryChanged()
+    onToast(`Emptied Trash (${res.deleted} removed)`)
+  }
+
+  async function trashFromCleanup(id: string) {
+    await api.deleteAsset(id)
+    await loadAll()
+    onLibraryChanged()
+    onToast('Moved to Trash (recoverable for 30 days)')
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
-      <div className="glass-strong rounded-3xl p-6 w-full max-w-xl max-h-[86vh] overflow-y-auto space-y-6">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold tracking-tight">Settings</h2>
-          <button onClick={onClose} className="btn-plain p-1">
+      <div className="glass-strong rounded-3xl p-5 sm:p-6 w-full max-w-2xl max-h-[88vh] flex flex-col gap-4">
+        {/* Header + Plain Sub-Tabs */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-5 text-xs overflow-x-auto">
+            {(
+              [
+                ['general', 'General'],
+                ['storage', 'Storage & RAID'],
+                ['trash', `Trash (${trash.length})`],
+                ['cleanup', 'Cleanup'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                onClick={() => setSubTab(k)}
+                className={`btn-plain py-1 whitespace-nowrap ${subTab === k ? 'btn-tab-active' : ''}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button onClick={onClose} className="btn-plain p-1 shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Appearance / Theme */}
-        <section className="glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-semibold">Appearance</div>
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Switch between Dark Obsidian Glass and Light Airy Glass.
-            </div>
-          </div>
-          <div className="flex items-center gap-5 text-xs">
-            <button
-              onClick={() => onThemeChange('dark')}
-              className={`btn-plain py-1 inline-flex items-center gap-1.5 ${theme === 'dark' ? 'btn-tab-active' : ''}`}
-            >
-              <Moon className="w-3.5 h-3.5" />
-              <span>Dark Glass</span>
-            </button>
-            <button
-              onClick={() => onThemeChange('light')}
-              className={`btn-plain py-1 inline-flex items-center gap-1.5 ${theme === 'light' ? 'btn-tab-active' : ''}`}
-            >
-              <Sun className="w-3.5 h-3.5" />
-              <span>Light Glass</span>
-            </button>
-          </div>
-        </section>
-
-        {/* Mobile / LAN Connect */}
-        <section className="glass rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4">
-          {qrDataUrl && <img src={qrDataUrl} alt="LAN QR Code" className="w-32 h-32 rounded-2xl bg-white p-1.5 shrink-0" />}
-          <div className="space-y-1.5 text-center sm:text-left min-w-0">
-            <div className="flex items-center justify-center sm:justify-start gap-1.5 text-sm font-semibold">
-              <Smartphone className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              <span>Connect on Local Network</span>
-            </div>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Scan from your phone on the same Wi-Fi to view and upload photos directly, then tap "Add to Home Screen".
-            </p>
-            <div className="flex flex-wrap gap-1.5 pt-1 justify-center sm:justify-start">
-              {(status.lanUrls.length ? status.lanUrls : [window.location.origin]).map((u) => (
-                <code key={u} className="text-[11px] px-2 py-0.5 font-mono" style={{ background: 'var(--pill-active)' }}>
-                  {u}
-                </code>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Watched External Folders */}
-        <section className="space-y-3">
-          <div className="flex items-center gap-1.5 text-sm font-semibold">
-            <FolderPlus className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            <span>Watched External Folders (Read-Only)</span>
-          </div>
-          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Index existing folders on your PC or drive in-place without copying files.
-          </p>
-          <form onSubmit={addFolder} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <input
-              value={extPath}
-              onChange={(e) => setExtPath(e.target.value)}
-              placeholder="Full folder path (e.g. D:\Photos or /mnt/photos)"
-              className="glass-input flex-1 px-3 py-2 rounded-xl text-xs outline-none"
-            />
-            <input
-              value={extLabel}
-              onChange={(e) => setExtLabel(e.target.value)}
-              placeholder="Label (optional)"
-              className="glass-input sm:w-32 px-3 py-2 rounded-xl text-xs outline-none"
-            />
-            <button type="submit" disabled={busy} className="btn-plain btn-accent py-2 px-1 text-xs">
-              Add Folder
-            </button>
-          </form>
-
-          {folders.length > 0 && (
-            <div className="glass rounded-2xl divide-y" style={{ borderColor: 'var(--glass-border)' }}>
-              {folders.map((f) => (
-                <div key={f.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-medium truncate">{f.label} ({f.assetCount})</div>
-                    <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>{f.path}</div>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <button onClick={() => rescan(f.id)} title="Rescan" className="btn-plain p-1">
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    </button>
-                    <button onClick={() => removeFolder(f.id)} title="Remove" className="btn-plain btn-danger p-1">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+        {/* Tab Body */}
+        <div className="flex-1 overflow-y-auto space-y-5 pr-1">
+          {subTab === 'general' && (
+            <>
+              {/* Appearance */}
+              <section className="glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold">Appearance</div>
+                  <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Dark Obsidian Glass or Light Airy Glass
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Active Share Links */}
-        {shares.length > 0 && (
-          <section className="space-y-2.5">
-            <div className="flex items-center gap-1.5 text-sm font-semibold">
-              <Link2 className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              <span>Active Share Links ({shares.length})</span>
-            </div>
-            <div className="glass rounded-2xl divide-y" style={{ borderColor: 'var(--glass-border)' }}>
-              {shares.map((s) => (
-                <div key={s.token} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                  <code className="truncate font-mono text-[11px]">{window.location.origin}/s/{s.token}</code>
-                  <button onClick={() => revokeShare(s.token)} className="btn-plain btn-danger shrink-0 text-xs">
-                    Revoke
+                <div className="flex items-center gap-5 text-xs">
+                  <button onClick={() => onThemeChange('dark')} className={`btn-plain py-1 inline-flex items-center gap-1.5 ${theme === 'dark' ? 'btn-tab-active' : ''}`}>
+                    <Moon className="w-3.5 h-3.5" /> Dark Glass
+                  </button>
+                  <button onClick={() => onThemeChange('light')} className={`btn-plain py-1 inline-flex items-center gap-1.5 ${theme === 'light' ? 'btn-tab-active' : ''}`}>
+                    <Sun className="w-3.5 h-3.5" /> Light Glass
                   </button>
                 </div>
-              ))}
-            </div>
-          </section>
-        )}
+              </section>
 
-        {/* Library Stats */}
-        <section className="glass rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-          <span>
-            {status.stats.photos} photos · {status.stats.videos} videos · {status.stats.files} files ({formatBytes(status.stats.bytes)})
-          </span>
-          <span>FFmpeg: {status.hasFFmpeg ? 'Active' : 'Not detected'}</span>
-        </section>
+              {/* Default Gallery Zoom, Sort & Upload Behavior */}
+              {cfg && (
+                <section className="glass rounded-2xl p-4 space-y-3.5 text-xs">
+                  <div className="text-sm font-semibold">Gallery & Upload Defaults</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1">
+                      <span style={{ color: 'var(--text-secondary)' }}>Default Zoom (columns: {cfg.defaultZoom})</span>
+                      <input
+                        type="range"
+                        min={2}
+                        max={12}
+                        value={cfg.defaultZoom}
+                        onChange={(e) => savePatch({ defaultZoom: Number(e.target.value) }, 'Default zoom updated')}
+                        className="w-full accent-[var(--accent)]"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span style={{ color: 'var(--text-secondary)' }}>Default Sort</span>
+                      <select
+                        value={cfg.defaultSort}
+                        onChange={(e) => savePatch({ defaultSort: e.target.value }, 'Default sort updated')}
+                        className="glass-input w-full px-2.5 py-1.5 rounded-xl text-xs outline-none"
+                      >
+                        <option value="taken_desc">Date Created (Newest)</option>
+                        <option value="taken_asc">Date Created (Oldest)</option>
+                        <option value="added_desc">Date Added (Newest)</option>
+                        <option value="name_asc">Name (A–Z)</option>
+                        <option value="size_desc">Size (Largest)</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span style={{ color: 'var(--text-secondary)' }}>Folder Date Format</span>
+                      <select
+                        value={cfg.folderFormat}
+                        onChange={(e) => savePatch({ folderFormat: e.target.value as 'MM/DD/YYYY' | 'YYYY/MM' }, 'Folder format updated')}
+                        className="glass-input w-full px-2.5 py-1.5 rounded-xl text-xs outline-none"
+                      >
+                        <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                        <option value="YYYY/MM">YYYY/MM</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span style={{ color: 'var(--text-secondary)' }}>Upload Batch Concurrency ({cfg.uploadConcurrency})</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={8}
+                        value={cfg.uploadConcurrency}
+                        onChange={(e) => savePatch({ uploadConcurrency: Number(e.target.value) }, 'Upload concurrency updated')}
+                        className="w-full accent-[var(--accent)]"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={cfg.dedupeEnabled}
+                      onChange={(e) => savePatch({ dedupeEnabled: e.target.checked }, 'Deduplication setting updated')}
+                    />
+                    <span>Skip duplicate files automatically (SHA-256)</span>
+                  </label>
+                </section>
+              )}
+
+              {/* Password & Auth Mode Switcher */}
+              {cfg && (
+                <section className="glass rounded-2xl p-4 space-y-3 text-xs">
+                  <div className="flex items-center gap-1.5 text-sm font-semibold">
+                    <Lock className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span>Access & Passcode</span>
+                  </div>
+                  {cfg.cliNoAuth ? (
+                    <div style={{ color: 'var(--text-secondary)' }}>
+                      Running with <code>--no-auth</code> CLI flag. Restart without <code>--no-auth</code> to enable master passcode login.
+                    </div>
+                  ) : (
+                    <form onSubmit={saveAuth} className="space-y-2.5">
+                      <div className="flex items-center gap-5">
+                        <button type="button" onClick={() => setAuthModeInput('password')} className={`btn-plain py-0.5 ${authModeInput === 'password' ? 'btn-tab-active' : ''}`}>
+                          Passcode Login
+                        </button>
+                        <button type="button" onClick={() => setAuthModeInput('none')} className={`btn-plain py-0.5 ${authModeInput === 'none' ? 'btn-tab-active' : ''}`}>
+                          Trusted LAN (No Login)
+                        </button>
+                      </div>
+                      {authModeInput === 'password' && (
+                        <input
+                          type="password"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="New master passcode (4+ chars)"
+                          className="glass-input w-full px-3 py-2 rounded-xl text-xs outline-none"
+                        />
+                      )}
+                      <button type="submit" disabled={busy} className="btn-plain btn-accent py-1">
+                        Save Access Settings
+                      </button>
+                    </form>
+                  )}
+                </section>
+              )}
+
+              {/* Mobile / LAN Connect */}
+              <section className="glass rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4">
+                {qrDataUrl && <img src={qrDataUrl} alt="LAN QR Code" className="w-28 h-28 rounded-2xl bg-white p-1.5 shrink-0" />}
+                <div className="space-y-1.5 text-center sm:text-left min-w-0">
+                  <div className="flex items-center justify-center sm:justify-start gap-1.5 text-sm font-semibold">
+                    <Smartphone className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span>Connect on Local Network</span>
+                  </div>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Scan from your phone on the same Wi-Fi to view and upload photos directly.
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 pt-1 justify-center sm:justify-start">
+                    {(status.lanUrls.length ? status.lanUrls : [window.location.origin]).map((u) => (
+                      <code key={u} className="text-[11px] px-2 py-0.5 font-mono" style={{ background: 'var(--pill-active)' }}>
+                        {u}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              {/* Active Share Links */}
+              {shares.length > 0 && (
+                <section className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-sm font-semibold">
+                    <Link2 className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span>Active Share Links ({shares.length})</span>
+                  </div>
+                  <div className="glass rounded-2xl divide-y" style={{ borderColor: 'var(--glass-border)' }}>
+                    {shares.map((s) => (
+                      <div key={s.token} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <code className="truncate font-mono text-[11px]">{window.location.origin}/s/{s.token}</code>
+                        <button
+                          onClick={async () => {
+                            await api.deleteShare(s.token)
+                            await loadAll()
+                            onToast('Share link revoked')
+                          }}
+                          className="btn-plain btn-danger shrink-0 text-xs"
+                        >
+                          Revoke
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          {subTab === 'storage' && (
+            <>
+              {/* Custom Primary Storage Folder */}
+              <section className="glass rounded-2xl p-4 space-y-2.5 text-xs">
+                <div className="flex items-center gap-1.5 text-sm font-semibold">
+                  <HardDrive className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                  <span>Primary Storage Folder</span>
+                </div>
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  Choose the exact folder on this computer/drive where uploaded photos, videos, and files are stored.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    value={storageDir}
+                    onChange={(e) => setStorageDir(e.target.value)}
+                    placeholder="e.g. D:\LumaLibrary or /mnt/drive1/luma"
+                    className="glass-input flex-1 px-3 py-2 rounded-xl text-xs outline-none"
+                  />
+                  <button
+                    disabled={busy}
+                    onClick={() => savePatch({ storageDir }, 'Primary storage folder updated')}
+                    className="btn-plain btn-accent py-2 px-1"
+                  >
+                    Save Folder
+                  </button>
+                </div>
+              </section>
+
+              {/* Optional RAID-1 Mirroring */}
+              <section className="glass rounded-2xl p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-sm font-semibold">
+                    <Copy className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span>RAID-1 Drive Mirror (Optional)</span>
+                  </div>
+                  {cfg?.mirrorDir && (
+                    <span className="inline-flex items-center gap-1 text-[11px]">
+                      <span className={`w-1.5 h-1.5 rounded-full ${cfg.mirrorOnline ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                      {cfg.mirrorOnline ? 'Mirror Online' : 'Drive Offline'}
+                    </span>
+                  )}
+                </div>
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  Automatically store a duplicate copy of every uploaded file on a second drive. If unplugged, uploads still succeed and can catch up via Sync Mirror.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    value={mirrorDir}
+                    onChange={(e) => setMirrorDir(e.target.value)}
+                    placeholder="Leave blank to disable (e.g. E:\LumaMirror or /mnt/backup)"
+                    className="glass-input flex-1 px-3 py-2 rounded-xl text-xs outline-none"
+                  />
+                  <button
+                    disabled={busy}
+                    onClick={() => savePatch({ mirrorDir }, mirrorDir ? 'RAID-1 mirror path saved' : 'RAID-1 mirroring disabled')}
+                    className="btn-plain btn-accent py-2 px-1"
+                  >
+                    Save Mirror
+                  </button>
+                </div>
+                {cfg?.mirrorDir && (
+                  <div className="pt-1">
+                    <button disabled={busy} onClick={syncMirror} className="btn-plain btn-accent py-1 inline-flex items-center gap-1.5">
+                      <RefreshCw className="w-3.5 h-3.5" /> Sync All Existing Files to Mirror
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              {/* Watched External Folders */}
+              <section className="glass rounded-2xl p-4 space-y-3 text-xs">
+                <div className="flex items-center gap-1.5 text-sm font-semibold">
+                  <FolderPlus className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                  <span>Watched External Folders (Read-Only)</span>
+                </div>
+                <form onSubmit={addFolder} className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    value={extPath}
+                    onChange={(e) => setExtPath(e.target.value)}
+                    placeholder="Existing folder path to index in-place"
+                    className="glass-input flex-1 px-3 py-2 rounded-xl text-xs outline-none"
+                  />
+                  <input
+                    value={extLabel}
+                    onChange={(e) => setExtLabel(e.target.value)}
+                    placeholder="Label"
+                    className="glass-input sm:w-28 px-3 py-2 rounded-xl text-xs outline-none"
+                  />
+                  <button type="submit" disabled={busy} className="btn-plain btn-accent py-2 px-1">
+                    Add
+                  </button>
+                </form>
+                {folders.length > 0 && (
+                  <div className="divide-y" style={{ borderColor: 'var(--glass-border)' }}>
+                    {folders.map((f) => (
+                      <div key={f.id} className="py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{f.label} ({f.assetCount})</div>
+                          <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>{f.path}</div>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <button onClick={() => rescan(f.id)} title="Rescan" className="btn-plain p-1"><RefreshCw className="w-3.5 h-3.5" /></button>
+                          <button onClick={() => removeFolder(f.id)} title="Remove" className="btn-plain btn-danger p-1"><Trash2 className="w-3.5 h-3.5" /></button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Disk Breakdown & Thumbnail Maintenance */}
+              {disk && (
+                <section className="glass rounded-2xl p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold">Storage Breakdown & Thumbnails</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>FFmpeg: {status.hasFFmpeg ? 'Active' : 'Not detected'}</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                    <div><div style={{ color: 'var(--text-secondary)' }}>Photos</div><div className="font-semibold">{formatBytes(disk.photosBytes)}</div></div>
+                    <div><div style={{ color: 'var(--text-secondary)' }}>Videos</div><div className="font-semibold">{formatBytes(disk.videosBytes)}</div></div>
+                    <div><div style={{ color: 'var(--text-secondary)' }}>Files</div><div className="font-semibold">{formatBytes(disk.filesBytes)}</div></div>
+                    <div><div style={{ color: 'var(--text-secondary)' }}>Trash</div><div className="font-semibold">{formatBytes(disk.trashBytes)}</div></div>
+                    <div><div style={{ color: 'var(--text-secondary)' }}>Thumbs</div><div className="font-semibold">{formatBytes(disk.thumbsBytes)}</div></div>
+                  </div>
+                  <div className="flex flex-wrap gap-5 pt-1">
+                    <button
+                      onClick={async () => {
+                        const r = await api.regenerateThumbs()
+                        onToast(`Queued ${r.queued} thumbnail/sprite job(s)`)
+                      }}
+                      className="btn-plain btn-accent py-1"
+                    >
+                      Regenerate Missing Thumbs
+                    </button>
+                    <button
+                      onClick={async () => {
+                        if (!confirm('Clear cached thumbnails? They can be regenerated anytime.')) return
+                        const r = await api.clearThumbs()
+                        await loadAll()
+                        onToast(`Cleared ${r.removed} thumbnail file(s)`)
+                      }}
+                      className="btn-plain btn-danger py-1"
+                    >
+                      Clear Thumbnail Cache
+                    </button>
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          {subTab === 'trash' && (
+            <section className="space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  Deleted items stay recoverable for 30 days before automatic permanent removal.
+                </p>
+                {trash.length > 0 && (
+                  <button onClick={emptyTrash} className="btn-plain btn-danger shrink-0">
+                    Empty Trash
+                  </button>
+                )}
+              </div>
+              {trash.length === 0 ? (
+                <div className="glass rounded-2xl p-8 text-center" style={{ color: 'var(--text-secondary)' }}>
+                  Trash is empty.
+                </div>
+              ) : (
+                <div className="glass rounded-2xl divide-y" style={{ borderColor: 'var(--glass-border)' }}>
+                  {trash.map((item) => (
+                    <div key={item.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{item.origName}</div>
+                        <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {formatBytes(item.sizeBytes)} · {item.daysLeft}d remaining
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-4 shrink-0">
+                        <button onClick={() => restoreItem(item.id)} className="btn-plain btn-accent inline-flex items-center gap-1">
+                          <RotateCcw className="w-3.5 h-3.5" /> Restore
+                        </button>
+                        <button onClick={() => deleteForever(item.id)} className="btn-plain btn-danger">
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {subTab === 'cleanup' && (
+            <section className="space-y-5 text-xs">
+              <div className="space-y-2">
+                <div className="text-sm font-semibold">Largest Files</div>
+                {cleanup.largest.length === 0 ? (
+                  <div className="glass rounded-2xl p-6 text-center" style={{ color: 'var(--text-secondary)' }}>No files yet.</div>
+                ) : (
+                  <div className="glass rounded-2xl divide-y" style={{ borderColor: 'var(--glass-border)' }}>
+                    {cleanup.largest.slice(0, 10).map((a) => (
+                      <div key={a.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{a.origName}</div>
+                          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                            {formatBytes(a.sizeBytes)} · {a.kind} · {a.dateGroup}
+                          </div>
+                        </div>
+                        <button onClick={() => trashFromCleanup(a.id)} className="btn-plain btn-danger shrink-0">
+                          Trash
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-sm font-semibold">Near-Duplicates (Same Filename or Size)</div>
+                {cleanup.nearDuplicates.length === 0 ? (
+                  <div className="glass rounded-2xl p-6 text-center" style={{ color: 'var(--text-secondary)' }}>
+                    No near-duplicates found.
+                  </div>
+                ) : (
+                  <div className="glass rounded-2xl divide-y" style={{ borderColor: 'var(--glass-border)' }}>
+                    {cleanup.nearDuplicates.map((a) => (
+                      <div key={a.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{a.origName}</div>
+                          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                            {formatBytes(a.sizeBytes)} · {a.dateGroup}
+                          </div>
+                        </div>
+                        <button onClick={() => trashFromCleanup(a.id)} className="btn-plain btn-danger shrink-0">
+                          Trash
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+        </div>
       </div>
     </div>
   )

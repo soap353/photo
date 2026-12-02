@@ -20,6 +20,8 @@ export interface Asset {
   mime: string
   sizeBytes: number
   hasThumb: boolean
+  hasSprite?: boolean
+  liveVideoId?: string
   width: number
   height: number
   durationSec: number
@@ -62,6 +64,36 @@ export interface ShareItem {
   createdAt: string
 }
 
+export interface TrashItem {
+  id: string
+  kind: string
+  origName: string
+  sizeBytes: number
+  deletedAt: string
+  daysLeft: number
+}
+
+export interface AppSettings {
+  storageDir: string
+  mirrorDir: string
+  mirrorOnline: boolean
+  folderFormat: 'MM/DD/YYYY' | 'YYYY/MM'
+  dedupeEnabled: boolean
+  uploadConcurrency: number
+  defaultZoom: number
+  defaultSort: string
+  authMode: string
+  cliNoAuth: boolean
+}
+
+export interface DiskStats {
+  photosBytes: number
+  videosBytes: number
+  filesBytes: number
+  trashBytes: number
+  thumbsBytes: number
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -99,6 +131,26 @@ export const api = {
     req<Asset>(`/api/assets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteAsset: (id: string) => req<{ ok: boolean }>(`/api/assets/${id}`, { method: 'DELETE' }),
 
+  batchAssets: (body: { action: string; assetIds: string[]; albumId?: string; tag?: string }) =>
+    req<{ affected: number }>('/api/assets/batch', { method: 'POST', body: JSON.stringify(body) }),
+
+  downloadBatchZip: async (assetIds: string[]) => {
+    const res = await fetch('/api/assets/batch/zip', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assetIds }),
+    })
+    if (!res.ok) throw new Error('ZIP download failed')
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `luma-selection.zip`
+    a.click()
+    URL.revokeObjectURL(url)
+  },
+
   uploadFiles: (
     files: File[],
     albumId: string | undefined,
@@ -127,6 +179,28 @@ export const api = {
       xhr.send(fd)
     })
   },
+
+  memories: () => req<{ date: string; count: number; assets: Asset[] }>('/api/memories'),
+  cleanup: () => req<{ largest: Asset[]; nearDuplicates: Asset[] }>('/api/cleanup'),
+
+  listTrash: () => req<{ items: TrashItem[] }>('/api/trash'),
+  restoreTrash: (id: string) => req<{ ok: boolean }>(`/api/trash/${id}/restore`, { method: 'POST' }),
+  deleteTrashPermanent: (id: string) => req<{ ok: boolean }>(`/api/trash/${id}`, { method: 'DELETE' }),
+  emptyTrash: () => req<{ deleted: number }>('/api/trash/empty', { method: 'POST' }),
+
+  getSettings: () => req<AppSettings>('/api/settings'),
+  patchSettings: (body: Partial<AppSettings>) =>
+    req<AppSettings>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
+  changeAuth: (mode: 'password' | 'none', newPassword: string) =>
+    req<{ ok: boolean }>('/api/settings/auth', { method: 'POST', body: JSON.stringify({ mode, newPassword }) }),
+  syncMirror: () =>
+    req<{ mirrorDir: string; online: boolean; synced: number; alreadyPresent: number; failed: number }>(
+      '/api/settings/mirror/sync',
+      { method: 'POST' }
+    ),
+  regenerateThumbs: () => req<{ queued: number }>('/api/settings/thumbs/regenerate', { method: 'POST' }),
+  clearThumbs: () => req<{ removed: number }>('/api/settings/thumbs/clear', { method: 'POST' }),
+  diskStats: () => req<DiskStats>('/api/settings/disk'),
 
   listAlbums: () => req<{ albums: Album[] }>('/api/albums'),
   createAlbum: (body: { name: string; description?: string; password?: string; hideFromTimeline?: boolean }) =>

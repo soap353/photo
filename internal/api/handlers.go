@@ -85,6 +85,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/external-folders/{id}/scan", s.requireAuth(s.handleScanExternal))
 	mux.HandleFunc("DELETE /api/external-folders/{id}", s.requireAuth(s.handleDeleteExternal))
 
+	s.registerFeatureRoutes(mux)
+
 	// SPA static file handler
 	fileServer := http.FileServer(http.FS(s.webFS))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -134,10 +136,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	var totalAssets, totalPhotos, totalVideos, totalFiles int
 	var totalBytes int64
 	if authed {
-		_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM assets`).Scan(&totalAssets, &totalBytes)
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE kind = 'image'`).Scan(&totalPhotos)
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE kind = 'video'`).Scan(&totalVideos)
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE kind = 'file'`).Scan(&totalFiles)
+		_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM assets WHERE deleted_at IS NULL`).Scan(&totalAssets, &totalBytes)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL AND kind = 'image'`).Scan(&totalPhotos)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL AND kind = 'video'`).Scan(&totalVideos)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL AND kind = 'file'`).Scan(&totalFiles)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -217,6 +219,8 @@ type AssetDTO struct {
 	Mime             string         `json:"mime"`
 	SizeBytes        int64          `json:"sizeBytes"`
 	HasThumb         bool           `json:"hasThumb"`
+	HasSprite        bool           `json:"hasSprite"`
+	LiveVideoID      string         `json:"liveVideoId,omitempty"`
 	Width            int            `json:"width"`
 	Height           int            `json:"height"`
 	DurationSec      float64        `json:"durationSec"`
@@ -244,7 +248,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 
 	unlocked := s.auth.UnlockedAlbums(r)
 
-	var where []string
+	where := []string{"a.deleted_at IS NULL"}
 	var args []any
 
 	switch kind {
@@ -311,7 +315,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		orderBy = "a.size_bytes ASC"
 	}
 
-	sqlQuery := `SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+	sqlQuery := `SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
 		FROM assets a`
 	if len(where) > 0 {
 		sqlQuery += " WHERE " + strings.Join(where, " AND ")
@@ -337,13 +341,14 @@ func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
 	out := []AssetDTO{}
 	for rows.Next() {
 		var a AssetDTO
-		var thumbPath, exifStr string
+		var thumbPath, spritePath, exifStr string
 		var takenAt, createdAt time.Time
 		var isFav int
-		if err := rows.Scan(&a.ID, &a.Kind, &a.OrigName, &a.Mime, &a.SizeBytes, &thumbPath, &a.Width, &a.Height, &a.DurationSec, &takenAt, &createdAt, &a.CameraModel, &exifStr, &isFav, &a.ExternalFolderID); err != nil {
+		if err := rows.Scan(&a.ID, &a.Kind, &a.OrigName, &a.Mime, &a.SizeBytes, &thumbPath, &spritePath, &a.LiveVideoID, &a.Width, &a.Height, &a.DurationSec, &takenAt, &createdAt, &a.CameraModel, &exifStr, &isFav, &a.ExternalFolderID); err != nil {
 			continue
 		}
 		a.HasThumb = thumbPath != ""
+		a.HasSprite = spritePath != ""
 		a.TakenAt = takenAt.UTC().Format(time.RFC3339)
 		a.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 		a.DateGroup = takenAt.Local().Format("01/02/2006")
@@ -414,7 +419,7 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "album_locked")
 		return
 	}
-	assets, err := s.queryAssets(`SELECT id, kind, orig_name, mime, size_bytes, thumb_path, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '') FROM assets WHERE id = ?`, id)
+	assets, err := s.queryAssets(`SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '') FROM assets WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil || len(assets) == 0 {
 		writeErr(w, http.StatusNotFound, "asset not found")
 		return
@@ -462,23 +467,21 @@ func (s *Server) handlePatchAsset(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var storagePath, thumbPath string
-	var extID sql.NullString
-	err := s.db.QueryRow(`SELECT storage_path, thumb_path, external_folder_id FROM assets WHERE id = ?`, id).Scan(&storagePath, &thumbPath, &extID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if r.URL.Query().Get("permanent") == "1" {
+		s.permanentDeleteAsset(id)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "permanent": true})
+		return
+	}
+	res, err := s.db.Exec(`UPDATE assets SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`, time.Now().UTC(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
-	_, _ = s.db.Exec(`DELETE FROM assets WHERE id = ?`, id)
-	// Only remove disk file if managed by Luma (never delete read-only external folder files)
-	if !extID.Valid || extID.String == "" {
-		_ = os.Remove(storagePath)
-	}
-	if thumbPath != "" {
-		_ = os.Remove(thumbPath)
-		_ = os.Remove(strings.TrimSuffix(thumbPath, ".jpg") + "_sm.jpg")
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trashed": true})
 }
 
 func (s *Server) handleServeFile(w http.ResponseWriter, r *http.Request) {
@@ -765,10 +768,10 @@ func (s *Server) handleAlbumAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assets, err := s.queryAssets(`
-		SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+		SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
 		FROM assets a
 		JOIN album_assets aa ON aa.asset_id = a.id
-		WHERE aa.album_id = ?
+		WHERE aa.album_id = ? AND a.deleted_at IS NULL
 		ORDER BY a.taken_at DESC`, id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -939,12 +942,12 @@ func (s *Server) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 	if ttype == "album" {
 		_ = s.db.QueryRow(`SELECT name FROM albums WHERE id = ?`, tid).Scan(&title)
 		assets, _ = s.queryAssets(`
-			SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
-			FROM assets a JOIN album_assets aa ON aa.asset_id = a.id WHERE aa.album_id = ? ORDER BY a.taken_at DESC`, tid)
+			SELECT a.id, a.kind, a.orig_name, a.mime, a.size_bytes, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')
+			FROM assets a JOIN album_assets aa ON aa.asset_id = a.id WHERE aa.album_id = ? AND a.deleted_at IS NULL ORDER BY a.taken_at DESC`, tid)
 	} else {
 		assets, _ = s.queryAssets(`
-			SELECT id, kind, orig_name, mime, size_bytes, thumb_path, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
-			FROM assets WHERE id = ?`, tid)
+			SELECT id, kind, orig_name, mime, size_bytes, thumb_path, sprite_path, live_video_id, width, height, duration_sec, taken_at, created_at, camera_model, exif_json, is_favorite, COALESCE(external_folder_id, '')
+			FROM assets WHERE id = ? AND deleted_at IS NULL`, tid)
 		if len(assets) > 0 {
 			title = assets[0].OrigName
 		}

@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS assets (
 	camera_model       TEXT NOT NULL DEFAULT '',
 	exif_json          TEXT NOT NULL DEFAULT '{}',
 	is_favorite        INTEGER NOT NULL DEFAULT 0,
+	live_video_id      TEXT NOT NULL DEFAULT '',
+	sprite_path        TEXT NOT NULL DEFAULT '',
+	deleted_at         DATETIME,
 	created_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -116,6 +119,31 @@ CREATE TABLE IF NOT EXISTS shares (
 `
 
 func migrate(conn *sql.DB) error {
-	_, err := conn.Exec(schema)
+	if _, err := conn.Exec(schema); err != nil {
+		return err
+	}
+	// Idempotent column migrations for existing databases
+	alters := []string{
+		`ALTER TABLE assets ADD COLUMN live_video_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN sprite_path TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN deleted_at DATETIME`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at)`,
+	}
+	for _, stmt := range alters {
+		_, _ = conn.Exec(stmt)
+	}
+	return nil
+}
+
+func GetSetting(conn *sql.DB, key, def string) string {
+	var val string
+	if err := conn.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val); err != nil || val == "" {
+		return def
+	}
+	return val
+}
+
+func SetSetting(conn *sql.DB, key, val string) error {
+	_, err := conn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)`, key, val)
 	return err
 }

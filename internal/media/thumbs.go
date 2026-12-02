@@ -66,6 +66,47 @@ func (p *ThumbPool) HasFFmpeg() bool {
 	return p.ffmpeg != ""
 }
 
+func (p *ThumbPool) ThumbDir() string {
+	return p.thumbDir
+}
+
+func (p *ThumbPool) ClearAll() (int, error) {
+	entries, err := os.ReadDir(p.thumbDir)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			if os.Remove(filepath.Join(p.thumbDir, e.Name())) == nil {
+				removed++
+			}
+		}
+	}
+	_, _ = p.db.Exec(`UPDATE assets SET thumb_path = '', sprite_path = ''`)
+	return removed, nil
+}
+
+func (p *ThumbPool) RegenerateMissing() int {
+	rows, err := p.db.Query(`SELECT id, sha256, kind, storage_path FROM assets WHERE deleted_at IS NULL AND kind IN ('image', 'video') AND (thumb_path = '' OR (kind = 'video' AND sprite_path = ''))`)
+	if err != nil {
+		return 0
+	}
+	var jobs []ThumbJob
+	for rows.Next() {
+		var j ThumbJob
+		if rows.Scan(&j.AssetID, &j.SHA256, &j.Kind, &j.StoragePath) == nil {
+			j.Orientation = 1
+			jobs = append(jobs, j)
+		}
+	}
+	rows.Close()
+	for _, j := range jobs {
+		p.Enqueue(j)
+	}
+	return len(jobs)
+}
+
 func (p *ThumbPool) Enqueue(job ThumbJob) {
 	select {
 	case p.jobs <- job:
@@ -145,10 +186,36 @@ func (p *ThumbPool) process(job ThumbJob) error {
 			}
 		}
 		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
-		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, duration_sec = ? WHERE id = ?`, outPath, dur, job.AssetID)
+		// Generate tiny 4-frame horizontal hover scrub sprite (~12KB)
+		spritePath := filepath.Join(p.thumbDir, job.SHA256+"_sprite.jpg")
+		if err := p.generateVideoSprite(job.StoragePath, spritePath, dur); err != nil {
+			spritePath = ""
+		}
+		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, sprite_path = ?, duration_sec = ? WHERE id = ?`, outPath, spritePath, dur, job.AssetID)
 		return err
 	}
 	return nil
+}
+
+func (p *ThumbPool) generateVideoSprite(srcPath, dstPath string, dur float64) error {
+	if p.ffmpeg == "" {
+		return fmt.Errorf("no ffmpeg")
+	}
+	fps := "1"
+	if dur > 2 {
+		fps = fmt.Sprintf("%.4f", 4.0/dur)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.ffmpeg,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", srcPath,
+		"-vf", fmt.Sprintf("fps=%s,scale=160:160:force_original_aspect_ratio=increase,crop=160:160,tile=4x1", fps),
+		"-frames:v", "1",
+		"-q:v", "6",
+		dstPath,
+	)
+	return cmd.Run()
 }
 
 func (p *ThumbPool) probeDuration(path string) float64 {

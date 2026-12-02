@@ -36,9 +36,14 @@ export function Lightbox({
 }: Props) {
   const asset = assets[index]
   const [showInfo, setShowInfo] = useState(false)
+  const [playLive, setPlayLive] = useState(false)
   const [tagInput, setTagInput] = useState('')
   const [showAlbums, setShowAlbums] = useState(false)
   const [touchStartX, setTouchStartX] = useState<number | null>(null)
+
+  useEffect(() => {
+    setPlayLive(false)
+  }, [index])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -213,13 +218,33 @@ export function Lightbox({
               playsInline
               className="max-h-full max-w-full rounded-2xl shadow-2xl outline-none"
             />
-          ) : (
-            <img
-              key={asset.id}
-              src={`/api/assets/${asset.id}/file`}
-              alt={asset.origName}
-              className="max-h-full max-w-full object-contain rounded-2xl shadow-2xl select-none"
+          ) : playLive && asset.liveVideoId ? (
+            <video
+              key={asset.liveVideoId}
+              src={`/api/assets/${asset.liveVideoId}/file`}
+              autoPlay
+              loop
+              playsInline
+              onClick={() => setPlayLive(false)}
+              className="max-h-full max-w-full rounded-2xl shadow-2xl outline-none cursor-pointer"
             />
+          ) : (
+            <div className="relative max-h-full max-w-full flex items-center justify-center">
+              <img
+                key={asset.id}
+                src={`/api/assets/${asset.id}/file`}
+                alt={asset.origName}
+                className="max-h-[82vh] max-w-full object-contain rounded-2xl shadow-2xl select-none"
+              />
+              {asset.liveVideoId && (
+                <button
+                  onClick={() => setPlayLive(true)}
+                  className="btn-plain btn-accent absolute top-3 left-3 text-xs tracking-wider"
+                >
+                  ▶ LIVE
+                </button>
+              )}
+            </div>
           )}
 
           {index < assets.length - 1 && (

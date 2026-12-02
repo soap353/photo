@@ -37,6 +37,7 @@ func main() {
 	defer thumbs.Close()
 
 	ingestor := media.NewIngestor(conn, *dataDir, thumbs)
+	ingestor.PurgeExpiredTrash()
 	scanner := media.NewExternalScanner(conn, ingestor)
 	scanner.StartPeriodic(15 * time.Minute)
 	defer scanner.Stop()
