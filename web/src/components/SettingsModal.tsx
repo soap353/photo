@@ -15,7 +15,6 @@ import {
   Smartphone,
   Sun,
   Trash2,
-  X,
 } from 'lucide-react'
 import {
   api,
@@ -33,14 +32,13 @@ interface Props {
   status: StatusResponse
   theme: 'dark' | 'light'
   onThemeChange: (t: 'dark' | 'light') => void
-  onClose: () => void
   onLibraryChanged: () => void
   onToast: (msg: string) => void
 }
 
 type SettingsTab = 'general' | 'storage' | 'trash' | 'cleanup'
 
-export function SettingsModal({ status, theme, onThemeChange, onClose, onLibraryChanged, onToast }: Props) {
+export function SettingsPage({ status, theme, onThemeChange, onLibraryChanged, onToast }: Props) {
   const [subTab, setSubTab] = useState<SettingsTab>('general')
   const [qrDataUrl, setQrDataUrl] = useState('')
 
@@ -228,35 +226,32 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center sm:p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}>
-      <div className="glass-strong p-4 sm:p-6 w-full h-full sm:h-auto sm:max-w-2xl sm:max-h-[88vh] flex flex-col gap-4">
-        {/* Header + Plain Sub-Tabs */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-5 text-xs overflow-x-auto">
-            {(
-              [
-                ['general', 'General'],
-                ['storage', 'Storage & RAID'],
-                ['trash', `Trash (${trash.length})`],
-                ['cleanup', 'Cleanup'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                onClick={() => setSubTab(k)}
-                className={`btn-plain py-1 whitespace-nowrap ${subTab === k ? 'btn-tab-active' : ''}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <button onClick={onClose} className="btn-plain p-1 shrink-0">
-            <X className="w-4 h-4" />
-          </button>
+    <div className="max-w-3xl mx-auto space-y-5 px-1 sm:px-0">
+      {/* Page Title + Sub-Tabs */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b" style={{ borderColor: 'var(--glass-border)' }}>
+        <h1 className="text-base font-semibold tracking-tight">Settings</h1>
+        <div className="flex items-center gap-5 text-xs overflow-x-auto">
+          {(
+            [
+              ['general', 'General'],
+              ['storage', 'Storage & RAID'],
+              ['trash', `Trash (${trash.length})`],
+              ['cleanup', 'Cleanup'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => setSubTab(k)}
+              className={`btn-plain py-1 whitespace-nowrap ${subTab === k ? 'btn-tab-active' : ''}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
+      </div>
 
-        {/* Tab Body */}
-        <div className="flex-1 overflow-y-auto space-y-5 pr-1">
+      {/* Page Body */}
+      <div className="space-y-5">
           {subTab === 'general' && (
             <>
               {/* Appearance */}
@@ -856,7 +851,6 @@ export function SettingsModal({ status, theme, onThemeChange, onClose, onLibrary
               </div>
             </section>
           )}
-        </div>
       </div>
     </div>
   )

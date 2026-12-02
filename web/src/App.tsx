@@ -25,11 +25,22 @@ import { AuthGate } from './components/AuthGate'
 import { Lightbox } from './components/Lightbox'
 import { AlbumsView } from './components/AlbumsView'
 import { FilesView } from './components/FilesView'
-import { SettingsModal } from './components/SettingsModal'
+import { SettingsPage } from './components/SettingsModal'
 import { PublicShareView } from './components/PublicShareView'
 import { MediaTile } from './components/MediaTile'
 
-type Tab = 'photos' | 'albums' | 'files'
+type Tab = 'photos' | 'albums' | 'files' | 'settings'
+
+function tabFromPath(pathname: string): Tab {
+  if (pathname.startsWith('/albums')) return 'albums'
+  if (pathname.startsWith('/files')) return 'files'
+  if (pathname.startsWith('/settings')) return 'settings'
+  return 'photos'
+}
+
+function pathForTab(t: Tab): string {
+  return t === 'photos' ? '/' : `/${t}`
+}
 type MediaFilter = 'media' | 'image' | 'video' | 'favorites'
 type SortOption =
   | 'taken_desc'
@@ -63,10 +74,25 @@ export default function App() {
 function LumaApp() {
   const [status, setStatus] = useState<StatusResponse | null>(null)
   const [settings, setSettings] = useState<AppSettings | null>(null)
-  const [tab, setTab] = useState<Tab>('photos')
+  const [tab, setTabState] = useState<Tab>(() => tabFromPath(window.location.pathname))
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     localStorage.getItem('luma-theme') === 'light' ? 'light' : 'dark'
   )
+
+  const navigate = useCallback((next: Tab) => {
+    setTabState(next)
+    const target = pathForTab(next)
+    if (window.location.pathname !== target) {
+      window.history.pushState(null, '', target)
+    }
+    window.scrollTo({ top: 0 })
+  }, [])
+
+  useEffect(() => {
+    const onPop = () => setTabState(tabFromPath(window.location.pathname))
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
 
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 640)
   const [cols, setCols] = useState<number>(() => {
@@ -95,7 +121,6 @@ function LumaApp() {
   const [batchTagInput, setBatchTagInput] = useState('')
 
   const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number } | null>(null)
-  const [showSettings, setShowSettings] = useState(false)
   const [uploadPct, setUploadPct] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
   const [toast, setToast] = useState('')
@@ -153,14 +178,14 @@ function LumaApp() {
 
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
-      if (tab !== 'photos' || lightbox || showSettings) return
+      if (tab !== 'photos' || lightbox) return
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
       setCols((c) => Math.min(maxCols, Math.max(minCols, e.deltaY > 0 ? c + 1 : c - 1)))
     }
     window.addEventListener('wheel', onWheel, { passive: false })
     return () => window.removeEventListener('wheel', onWheel)
-  }, [tab, lightbox, showSettings, maxCols])
+  }, [tab, lightbox, maxCols])
 
   useEffect(() => {
     const onScroll = () => {
@@ -443,9 +468,9 @@ function LumaApp() {
       <header className="sticky top-0 z-30 sm:px-6 sm:pt-3 sm:pb-2">
         <div className="max-w-7xl mx-auto glass px-4 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0" />
-            <span className="font-semibold tracking-tight text-sm">Luma</span>
-            <button onClick={() => setShowSettings(true)} className="btn-plain hidden md:inline-flex items-center gap-1.5 text-[11px] ml-1">
+            <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => navigate('photos')} />
+            <span className="font-semibold tracking-tight text-sm cursor-pointer" onClick={() => navigate('photos')}>Luma</span>
+            <button onClick={() => navigate('settings')} className="btn-plain hidden md:inline-flex items-center gap-1.5 text-[11px] ml-1">
               <span className="w-1.5 h-1.5 bg-emerald-400" />
               {lanLabel}
             </button>
@@ -457,6 +482,7 @@ function LumaApp() {
                 ['photos', 'Photos', ImageIcon],
                 ['albums', 'Albums', FolderHeart],
                 ['files', 'Files', FileText],
+                ['settings', 'Settings', Settings],
               ] as const
             ).map(([key, label, Icon]) => {
               const active = tab === key
@@ -464,7 +490,7 @@ function LumaApp() {
                 <button
                   key={key}
                   onClick={() => {
-                    setTab(key)
+                    navigate(key)
                     exitSelectMode()
                   }}
                   className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}
@@ -477,9 +503,6 @@ function LumaApp() {
           </nav>
 
           <div className="flex items-center gap-4">
-            <button onClick={() => setShowSettings(true)} title="Settings" className="btn-plain p-1 inline-flex items-center">
-              <Settings className="w-4 h-4" />
-            </button>
             {status.authMode === 'password' && (
               <button
                 onClick={async () => {
@@ -704,7 +727,7 @@ function LumaApp() {
                   <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1">
                     Upload Media
                   </button>
-                  <button onClick={() => setShowSettings(true)} className="btn-plain py-1">
+                  <button onClick={() => navigate('settings')} className="btn-plain py-1">
                     Connect Phone (QR)
                   </button>
                 </div>
@@ -757,6 +780,20 @@ function LumaApp() {
 
         {tab === 'files' && (
           <FilesView files={fileAssets} onUploadClick={() => triggerUpload()} onRefresh={loadLibrary} onToast={showToast} />
+        )}
+
+        {tab === 'settings' && (
+          <SettingsPage
+            status={status}
+            theme={theme}
+            onThemeChange={setTheme}
+            onLibraryChanged={() => {
+              loadStatus()
+              loadSettings()
+              loadLibrary()
+            }}
+            onToast={showToast}
+          />
         )}
       </main>
 
@@ -838,17 +875,25 @@ function LumaApp() {
 
       {/* Flush Mobile Bottom Glass Navigation (hidden while Select bar is shown) */}
       {!(selectMode && selectedIds.size > 0) && (
-        <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 glass-strong px-4 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] flex items-center justify-around text-xs">
+        <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 glass-strong px-3 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] flex items-center justify-around text-xs">
           {(
             [
               ['photos', 'Photos', ImageIcon],
               ['albums', 'Albums', FolderHeart],
               ['files', 'Files', FileText],
+              ['settings', 'Settings', Settings],
             ] as const
           ).map(([key, label, Icon]) => {
             const active = tab === key
             return (
-              <button key={key} onClick={() => setTab(key)} className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}>
+              <button
+                key={key}
+                onClick={() => {
+                  navigate(key)
+                  exitSelectMode()
+                }}
+                className={`btn-plain py-1 inline-flex items-center gap-1 ${active ? 'btn-tab-active' : ''}`}
+              >
                 <Icon className="w-4 h-4" />
                 <span>{label}</span>
               </button>
@@ -911,22 +956,6 @@ function LumaApp() {
             })
             loadLibrary()
             loadStatus()
-          }}
-          onToast={showToast}
-        />
-      )}
-
-      {/* Expanded Settings Modal */}
-      {showSettings && (
-        <SettingsModal
-          status={status}
-          theme={theme}
-          onThemeChange={setTheme}
-          onClose={() => setShowSettings(false)}
-          onLibraryChanged={() => {
-            loadStatus()
-            loadSettings()
-            loadLibrary()
           }}
           onToast={showToast}
         />
