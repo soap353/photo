@@ -16,6 +16,7 @@ import { Album, api, Asset, formatDuration } from '../api'
 import { OriginRect } from './Lightbox'
 import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
 import { usePinchGalleryZoom } from '../hooks/usePinchGalleryZoom'
+import { enqueueRemoteSmallFiles } from '../utils/mediaCache'
 
 interface Props {
   albums: Album[]
@@ -89,6 +90,12 @@ export function AlbumsView({
       onActiveAlbumChange?.(null)
     }
   }, [onActiveAlbumChange])
+
+  useEffect(() => {
+    if (albumAssets.length === 0) return
+    const t = window.setTimeout(() => enqueueRemoteSmallFiles(albumAssets), 800)
+    return () => window.clearTimeout(t)
+  }, [albumAssets])
 
   // Refresh open album contents when filters, sort, or global upload change
   useEffect(() => {

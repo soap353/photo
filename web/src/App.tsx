@@ -24,6 +24,7 @@ import {
 import { Album, api, AppSettings, Asset, DiskStats, StatusResponse } from './api'
 import { AuthGate } from './components/AuthGate'
 import { Lightbox, OriginRect } from './components/Lightbox'
+import { enqueueRemoteSmallFiles, setRemotePreloadPaused } from './utils/mediaCache'
 import { useDragBoxSelect } from './hooks/useDragBoxSelect'
 import { usePinchGalleryZoom } from './hooks/usePinchGalleryZoom'
 import { AlbumsView } from './components/AlbumsView'
@@ -203,6 +204,18 @@ function LumaApp() {
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
+
+  useEffect(() => {
+    setRemotePreloadPaused(Boolean(lightbox))
+  }, [lightbox])
+
+  useEffect(() => {
+    if (mediaAssets.length === 0) return
+    const t = window.setTimeout(() => {
+      enqueueRemoteSmallFiles(mediaAssets)
+    }, 1200)
+    return () => window.clearTimeout(t)
+  }, [mediaAssets])
 
   useEffect(() => {
     localStorage.setItem('luma-row-height', String(clampedRowH))

@@ -14,7 +14,15 @@ import {
   X,
 } from 'lucide-react'
 import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
-import { getCachedSync, getOrFetchCachedMedia, useCachedMediaUrl } from '../utils/mediaCache'
+import {
+  getCachedSync,
+  getOrFetchCachedMedia,
+  getOrFetchSessionFile,
+  isRemoteConnection,
+  MAX_REMOTE_FILE_BYTES,
+  useCachedMediaUrl,
+  useSessionFileUrl,
+} from '../utils/mediaCache'
 import { PhotosphereViewer } from './PhotosphereViewer'
 
 export interface OriginRect {
@@ -135,10 +143,14 @@ export function Lightbox({
     for (const off of offsets) {
       const a = assets[index + off]
       if (a && a.kind === 'image') {
-        const im = new Image()
-        im.decoding = 'async'
-        im.src = `/api/assets/${a.id}/file`
-        imgs.push(im)
+        if (isRemoteConnection() && a.sizeBytes > 0 && a.sizeBytes < MAX_REMOTE_FILE_BYTES) {
+          void getOrFetchSessionFile(`/api/assets/${a.id}/file`)
+        } else {
+          const im = new Image()
+          im.decoding = 'async'
+          im.src = `/api/assets/${a.id}/file`
+          imgs.push(im)
+        }
       }
     }
     return () => {
@@ -305,6 +317,7 @@ export function Lightbox({
       ? `/api/assets/${asset.id}/thumb?size=md&v=${asset.hasThumb ? 1 : 0}`
       : null,
   )
+  const currentFileUrl = useSessionFileUrl(asset ? `/api/assets/${asset.id}/file` : null, asset?.sizeBytes || 0)
 
   useEffect(() => {
     if (zoom > 1) {
@@ -945,7 +958,7 @@ export function Lightbox({
                 >
                   {isCurrent && mode360 ? (
                     <PhotosphereViewer
-                      src={`/api/assets/${slideAsset.id}/file`}
+                      src={currentFileUrl || `/api/assets/${slideAsset.id}/file`}
                       posterSrc={currentThumbUrl}
                       fallbackSrc={
                         slideAsset.kind === 'video'
@@ -987,7 +1000,7 @@ export function Lightbox({
                         <video
                           ref={activeVideoRef}
                           key={`${slideAsset.id}-${videoFallback ? 'stream' : 'raw'}`}
-                          src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : `/api/assets/${slideAsset.id}/file`}
+                          src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : currentFileUrl || `/api/assets/${slideAsset.id}/file`}
                           preload="auto"
                           controls
                           autoPlay
@@ -1100,7 +1113,7 @@ export function Lightbox({
                           isCurrent
                             ? imgFallback
                               ? currentThumbUrl || `/api/assets/${slideAsset.id}/thumb?size=md`
-                              : `/api/assets/${slideAsset.id}/file`
+                              : currentFileUrl || `/api/assets/${slideAsset.id}/file`
                             : getCachedSync(`/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`) ||
                               `/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`
                         }
