@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
-import { useCachedMediaUrl } from '../utils/mediaCache'
+import { getCachedSync, getOrFetchCachedMedia, useCachedMediaUrl } from '../utils/mediaCache'
 import { PhotosphereViewer } from './PhotosphereViewer'
 
 export interface OriginRect {
@@ -121,10 +121,16 @@ export function Lightbox({
     }
   }, [])
 
-  // Preload next/previous 2 images only after the current image finishes loading so remote bandwidth isn't starved
+  // Preload thumbnails and full-res images for nearby items in the Lightbox sequence (±3)
   useEffect(() => {
+    const offsets = [1, -1, 2, -2, 3, -3]
+    for (const off of offsets) {
+      const a = assets[index + off]
+      if (a && (a.kind === 'image' || a.hasThumb)) {
+        void getOrFetchCachedMedia(`/api/assets/${a.id}/thumb?size=md&v=${a.hasThumb ? 1 : 0}`)
+      }
+    }
     if (asset?.kind === 'image' && !imgLoaded && !imgFallback) return
-    const offsets = [1, -1, 2, -2]
     const imgs: HTMLImageElement[] = []
     for (const off of offsets) {
       const a = assets[index + off]
@@ -1095,7 +1101,8 @@ export function Lightbox({
                             ? imgFallback
                               ? currentThumbUrl || `/api/assets/${slideAsset.id}/thumb?size=md`
                               : `/api/assets/${slideAsset.id}/file`
-                            : `/api/assets/${slideAsset.id}/thumb?size=md`
+                            : getCachedSync(`/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`) ||
+                              `/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`
                         }
                         alt={slideAsset.origName}
                         draggable={false}

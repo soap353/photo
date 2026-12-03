@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 const DB_NAME = 'luma-media-cache'
 const STORE_NAME = 'thumbs'
 const MAX_IDB_BYTES = 50 * 1024 * 1024 // 50 MB persistent IndexedDB cache cap
-const MAX_RAM_URLS = 140 // Active in-memory ObjectURL cap before active GC revocation
+const MAX_RAM_URLS = 240 // Active in-memory ObjectURL cap before active GC revocation
 
 interface CacheRecord {
   key: string

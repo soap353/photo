@@ -21,7 +21,7 @@ function observeVisibility(el: Element, cb: VisCallback): () => void {
           if (fn) fn(e.isIntersecting)
         }
       },
-      { rootMargin: '450px 0px' },
+      { rootMargin: '1400px 0px' },
     )
   }
   visCallbacks.set(el, cb)
