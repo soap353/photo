@@ -219,6 +219,11 @@ function LumaApp() {
 
   useEffect(() => {
     localStorage.setItem('luma-row-height', String(clampedRowH))
+    if (!defaultsApplied.current) return
+    const t = window.setTimeout(() => {
+      void api.patchSettings({ rowHeight: clampedRowH }).catch(() => {})
+    }, 500)
+    return () => window.clearTimeout(t)
   }, [clampedRowH])
 
   useEffect(() => {
@@ -226,6 +231,9 @@ function LumaApp() {
     document.documentElement.classList.toggle('theme-light', theme === 'light')
     localStorage.setItem('luma-theme', theme)
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#121214' : '#e4e4e7')
+    if (defaultsApplied.current) {
+      void api.patchSettings({ theme }).catch(() => {})
+    }
   }, [theme])
 
   useEffect(() => {
@@ -269,6 +277,19 @@ function LumaApp() {
     setSettings(cfg)
     if (!defaultsApplied.current) {
       defaultsApplied.current = true
+      if (cfg.theme === 'dark' || cfg.theme === 'light') {
+        setTheme(cfg.theme)
+      }
+      if (cfg.rowHeight && cfg.rowHeight >= 40 && cfg.rowHeight <= 600) {
+        setRowHeight(cfg.rowHeight)
+      }
+      if (typeof cfg.sidebarCollapsed === 'boolean') {
+        setSidebarCollapsed(cfg.sidebarCollapsed)
+        localStorage.setItem('luma-sidebar-collapsed', cfg.sidebarCollapsed ? '1' : '0')
+      }
+      if (typeof cfg.eacLayout === 'number' && cfg.eacLayout >= 0 && cfg.eacLayout <= 3) {
+        localStorage.setItem('luma_eac_layout', String(cfg.eacLayout))
+      }
       if (cfg.defaultSort && ['taken_desc', 'taken_asc', 'added_desc', 'added_asc', 'name_asc', 'name_desc', 'size_desc', 'size_asc'].includes(cfg.defaultSort) && !localStorage.getItem('luma-filter:main')) {
         setSortBy(cfg.defaultSort as SortOption)
       }
@@ -867,6 +888,7 @@ function LumaApp() {
             setSidebarCollapsed((prev) => {
               const next = !prev
               localStorage.setItem('luma-sidebar-collapsed', next ? '1' : '0')
+              void api.patchSettings({ sidebarCollapsed: next }).catch(() => {})
               return next
             })
           }}

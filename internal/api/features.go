@@ -825,6 +825,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	if serverPort < 1 || serverPort > 65535 {
 		serverPort = s.port
 	}
+	rowHeight, _ := strconv.Atoi(db.GetSetting(s.db, "ui_row_height", "0"))
+	eacLayout, _ := strconv.Atoi(db.GetSetting(s.db, "ui_eac_layout", "0"))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"storageDir":        s.ingestor.PrimaryStorageDir(),
@@ -839,6 +841,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"activePort":        s.port,
 		"authMode":          mode,
 		"cliNoAuth":         s.auth.NoAuth(),
+		"theme":             db.GetSetting(s.db, "ui_theme", ""),
+		"rowHeight":         rowHeight,
+		"sidebarCollapsed":  db.GetSetting(s.db, "ui_sidebar_collapsed", "false") == "true",
+		"eacLayout":         eacLayout,
 	})
 }
 
@@ -852,6 +858,10 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		DefaultZoom       *int    `json:"defaultZoom"`
 		DefaultSort       *string `json:"defaultSort"`
 		ServerPort        *int    `json:"serverPort"`
+		Theme             *string `json:"theme"`
+		RowHeight         *int    `json:"rowHeight"`
+		SidebarCollapsed  *bool   `json:"sidebarCollapsed"`
+		EacLayout         *int    `json:"eacLayout"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -923,6 +933,28 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = db.SetSetting(s.db, "server_port", strconv.Itoa(p))
+	}
+	if body.Theme != nil && (*body.Theme == "dark" || *body.Theme == "light") {
+		_ = db.SetSetting(s.db, "ui_theme", *body.Theme)
+	}
+	if body.RowHeight != nil {
+		rh := *body.RowHeight
+		if rh >= 40 && rh <= 600 {
+			_ = db.SetSetting(s.db, "ui_row_height", strconv.Itoa(rh))
+		}
+	}
+	if body.SidebarCollapsed != nil {
+		if *body.SidebarCollapsed {
+			_ = db.SetSetting(s.db, "ui_sidebar_collapsed", "true")
+		} else {
+			_ = db.SetSetting(s.db, "ui_sidebar_collapsed", "false")
+		}
+	}
+	if body.EacLayout != nil {
+		el := *body.EacLayout
+		if el >= 0 && el <= 3 {
+			_ = db.SetSetting(s.db, "ui_eac_layout", strconv.Itoa(el))
+		}
 	}
 	s.handleGetSettings(w, r)
 }

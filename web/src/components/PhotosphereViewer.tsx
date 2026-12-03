@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pause, Play, RotateCw, Volume2, VolumeX } from 'lucide-react'
-import { formatDuration } from '../api'
+import { api, formatDuration } from '../api'
 
 interface Props {
   src: string
@@ -693,6 +693,7 @@ export function PhotosphereViewer({
                 const next = (eacLayout + 1) % 4
                 setEacLayout(next)
                 localStorage.setItem('luma_eac_layout', String(next))
+                void api.patchSettings({ eacLayout: next }).catch(() => {})
                 needsDrawRef.current = true
               }}
               className="btn-plain px-1.5 py-0.5 text-[11px] font-mono inline-flex items-center gap-1 shrink-0"

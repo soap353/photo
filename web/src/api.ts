@@ -87,6 +87,10 @@ export interface AppSettings {
   activePort: number
   authMode: string
   cliNoAuth: boolean
+  theme?: 'dark' | 'light' | ''
+  rowHeight?: number
+  sidebarCollapsed?: boolean
+  eacLayout?: number
 }
 
 export interface DiskStats {

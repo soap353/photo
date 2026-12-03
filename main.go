@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -32,13 +33,28 @@ func main() {
 	flag.Parse()
 
 	portExplicit := false
+	dataExplicit := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "port" {
 			portExplicit = true
 		}
+		if f.Name == "data" {
+			dataExplicit = true
+		}
 	})
 
-	conn, err := db.Open(*dataDir)
+	// If --data wasn't explicitly passed and ./luma-data doesn't exist in CWD, anchor it next to the binary
+	// so restarts, shortcuts, and updates never lose SQLite settings or library state.
+	resolvedDataDir := *dataDir
+	if !dataExplicit {
+		if _, err := os.Stat(resolvedDataDir); os.IsNotExist(err) {
+			if exe, err := os.Executable(); err == nil {
+				resolvedDataDir = filepath.Join(filepath.Dir(exe), "luma-data")
+			}
+		}
+	}
+
+	conn, err := db.Open(resolvedDataDir)
 	if err != nil {
 		log.Fatalf("database init failed: %v", err)
 	}
@@ -51,8 +67,8 @@ func main() {
 	}
 
 	authMgr := auth.New(conn, *noAuth)
-	thumbs := media.NewThumbPool(conn, *dataDir, *workers)
-	ingestor := media.NewIngestor(conn, *dataDir, thumbs)
+	thumbs := media.NewThumbPool(conn, resolvedDataDir, *workers)
+	ingestor := media.NewIngestor(conn, resolvedDataDir, thumbs)
 	ingestor.PurgeExpiredTrash()
 	// Resume any thumbnails/sprites interrupted by a previous restart
 	thumbs.RegenerateMissing()
@@ -99,7 +115,7 @@ func main() {
 		_ = httpServer.Shutdown(ctx)
 	}()
 
-	log.Printf("Luma personal local-cloud running (commit: %s, data: %s, ffmpeg: %v)", buildCommit, *dataDir, thumbs.HasFFmpeg())
+	log.Printf("Luma personal local-cloud running (commit: %s, data: %s, ffmpeg: %v)", buildCommit, resolvedDataDir, thumbs.HasFFmpeg())
 	log.Printf("  Local:   http://localhost:%d", activePort)
 	for _, u := range api.LANURLs(activePort) {
 		log.Printf("  Network: %s", u)
@@ -109,9 +125,10 @@ func main() {
 		log.Fatalf("server error: %v", err)
 	}
 
-	// Cleanly release SQLite & background workers before exiting or respawning
+	// Cleanly flush SQLite WAL & release background workers before exiting or respawning
 	scanner.Stop()
 	thumbs.Close()
+	_, _ = conn.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
 	conn.Close()
 
 	if shouldRestart {
