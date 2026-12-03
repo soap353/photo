@@ -1,34 +1,52 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Heart } from 'lucide-react'
 import { Asset, formatDuration, onFirstVideoFrame } from '../api'
-import { useCachedMediaUrl } from '../utils/mediaCache'
+import { getCachedSync } from '../utils/mediaCache'
 
-// Shared viewport observer so off-screen tiles do not fetch or hold RAM ObjectURLs
+// Dual viewport observers: prioritize on-screen tiles (high) while preloading nearby tiles (low)
 type VisCallback = (visible: boolean) => void
+const nearCallbacks = new WeakMap<Element, VisCallback>()
 const visCallbacks = new WeakMap<Element, VisCallback>()
-let sharedObserver: IntersectionObserver | null = null
+let nearObserver: IntersectionObserver | null = null
+let visObserver: IntersectionObserver | null = null
 
-function observeVisibility(el: Element, cb: VisCallback): () => void {
+function observeTile(el: Element, onNear: VisCallback, onVis: VisCallback): () => void {
   if (typeof IntersectionObserver === 'undefined') {
-    cb(true)
+    onNear(true)
+    onVis(true)
     return () => {}
   }
-  if (!sharedObserver) {
-    sharedObserver = new IntersectionObserver(
+  if (!nearObserver) {
+    nearObserver = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
-          const fn = visCallbacks.get(e.target)
+          const fn = nearCallbacks.get(e.target)
           if (fn) fn(e.isIntersecting)
         }
       },
       { rootMargin: '1400px 0px' },
     )
   }
-  visCallbacks.set(el, cb)
-  sharedObserver.observe(el)
+  if (!visObserver) {
+    visObserver = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const fn = visCallbacks.get(e.target)
+          if (fn) fn(e.isIntersecting)
+        }
+      },
+      { rootMargin: '100px 0px' },
+    )
+  }
+  nearCallbacks.set(el, onNear)
+  visCallbacks.set(el, onVis)
+  nearObserver.observe(el)
+  visObserver.observe(el)
   return () => {
+    nearCallbacks.delete(el)
     visCallbacks.delete(el)
-    sharedObserver?.unobserve(el)
+    nearObserver?.unobserve(el)
+    visObserver?.unobserve(el)
   }
 }
 
@@ -71,7 +89,8 @@ export function MediaTile({
   const [hoverReady, setHoverReady] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
   const [thumbErr, setThumbErr] = useState(false)
-  const [inView, setInView] = useState(false)
+  const [inNearView, setInNearView] = useState(false)
+  const [isVisible, setIsVisible] = useState(false)
   const tileRef = useRef<HTMLDivElement | null>(null)
   const prebufferTimer = useRef<number | undefined>(undefined)
   const hoverTimer = useRef<number | undefined>(undefined)
@@ -81,12 +100,12 @@ export function MediaTile({
   const rawThumbUrl = needsThumb
     ? `/api/assets/${asset.id}/thumb?size=${useSmallThumb ? 'sm' : 'md'}&v=${asset.hasThumb ? 1 : 0}`
     : null
-  const cachedThumbUrl = useCachedMediaUrl(rawThumbUrl, inView)
+  const thumbSrc = rawThumbUrl ? getCachedSync(rawThumbUrl) || rawThumbUrl : null
 
   useEffect(() => {
     const el = tileRef.current
     if (!el) return
-    return observeVisibility(el, setInView)
+    return observeTile(el, setInNearView, setIsVisible)
   }, [])
 
   useEffect(() => {
@@ -149,11 +168,12 @@ export function MediaTile({
         <div className="w-full h-full flex items-center justify-center bg-black/40 text-white/70 text-lg">
           ▶
         </div>
-      ) : cachedThumbUrl ? (
+      ) : inNearView && thumbSrc ? (
         <img
-          src={cachedThumbUrl}
+          src={thumbSrc}
           alt={asset.origName}
           decoding="async"
+          fetchPriority={isVisible ? 'high' : 'low'}
           onError={() => setThumbErr(true)}
         />
       ) : null}
