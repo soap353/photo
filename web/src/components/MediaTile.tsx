@@ -98,7 +98,6 @@ export function MediaTile({
         ['--ar' as string]: aspectRatio,
         ...(selected ? { outline: '2px solid var(--accent)', outlineOffset: '-2px' } : {}),
       }}
-      title={`${asset.origName} (${asset.dateGroup})`}
     >
       {hoverPlay && asset.liveVideoId ? (
         <video
