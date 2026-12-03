@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: true
+
 jobs:
   build-release:
     runs-on: ubuntu-latest
@@ -19,6 +23,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
 
       - name: Build Frontend PWA
         working-directory: web
@@ -29,7 +35,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
 
       - name: Cross-compile Windows, Linux amd64, and Raspberry Pi arm64
         env:
@@ -43,17 +49,25 @@ jobs:
           (cd dist && sha256sum luma-* > checksums.txt)
 
       - name: Publish rolling 'latest' GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Luma Latest
-          body: |
-            Automated single-binary builds from `main` (`${{ github.sha }}`).
-            Includes Windows (`amd64`), Linux (`amd64`), and Raspberry Pi 5 / ARM64 (`linux/arm64`).
-            Updating replaces only the binary and never touches `luma-data/`, `luma.db`, or your media folders.
-          files: |
-            dist/luma-windows-amd64.exe
-            dist/luma-linux-amd64
-            dist/luma-linux-arm64
-            dist/checksums.txt
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa latest -m "Luma Latest (${COMMIT_SHA})"
+          git push origin refs/tags/latest --force
+
+          NOTES=$(cat <<EOF
+          Automated single-binary builds from \`main\` (\`${COMMIT_SHA}\`).
+          Includes Windows (\`amd64\`), Linux (\`amd64\`), and Raspberry Pi 5 / ARM64 (\`linux/arm64\`).
+          Updating replaces only the binary and never touches \`luma-data/\`, \`luma.db\`, or your media folders.
+          EOF
+          )
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/luma-windows-amd64.exe dist/luma-linux-amd64 dist/luma-linux-arm64 dist/checksums.txt --clobber
+            gh release edit latest --title "Luma Latest" --notes "$NOTES"
+          else
+            gh release create latest dist/luma-windows-amd64.exe dist/luma-linux-amd64 dist/luma-linux-arm64 dist/checksums.txt --title "Luma Latest" --notes "$NOTES" --latest
+          fi
