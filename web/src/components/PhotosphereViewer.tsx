@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pause, Play, Volume2, VolumeX } from 'lucide-react'
+import { Pause, Play, RotateCw, Volume2, VolumeX } from 'lucide-react'
 import { formatDuration } from '../api'
 
 interface Props {
@@ -32,6 +32,7 @@ uniform float uPitch;
 uniform float uFov;
 uniform float uAspect;
 uniform int uMode;       // 0 = equirectangular, 1 = GoPro MAX dual-track EAC
+uniform int uEacLayout;  // 0 = 000313 (strip 90 CW), 1 = 000111 (Bottom/Top 180 flip), 2 = 000131 (strip 90 CCW), 3 = 000000 (upright)
 uniform float uTexAspect;
 const float PI = 3.14159265359;
 
@@ -68,9 +69,22 @@ void main() {
         float v = eac(-d.y / (-d.z));
         gl_FragColor = texture2D(uTex, vec2(u, v));
       } else {
-        // Back (+Z) on Track 1, face 1 (rotated 90 CW)
-        float u = (f + gap) + eac(d.y / d.z) * f;
-        float v = eac(-d.x / d.z);
+        // Back (+Z) on Track 1, face 1
+        float u;
+        float v;
+        if (uEacLayout == 2) {
+          // 90 deg CCW
+          u = (f + gap) + eac(-d.y / d.z) * f;
+          v = eac(d.x / d.z);
+        } else if (uEacLayout == 3) {
+          // Upright (0 deg)
+          u = (f + gap) + eac(-d.x / d.z) * f;
+          v = eac(-d.y / d.z);
+        } else {
+          // 90 deg CW (modes 0 & 1)
+          u = (f + gap) + eac(d.y / d.z) * f;
+          v = eac(-d.x / d.z);
+        }
         gl_FragColor = texture2D(uTex1, vec2(u, v));
       }
     } else if (a.x >= a.y) {
@@ -87,14 +101,43 @@ void main() {
       }
     } else {
       if (d.y < 0.0) {
-        // Bottom (-Y) on Track 1, face 0 (rotated 90 CW)
-        float u = eac(d.z / (-d.y)) * f;
-        float v = eac(-d.x / (-d.y));
+        // Bottom (-Y) on Track 1, face 0
+        float u;
+        float v;
+        if (uEacLayout == 1) {
+          // 90 CW from Front-at-top (180 deg flip from mode 0)
+          u = eac(-d.z / (-d.y)) * f;
+          v = eac(d.x / (-d.y));
+        } else if (uEacLayout == 2) {
+          // 90 CCW strip (Top/Bottom swapped or rotated 180)
+          u = eac(-d.z / (-d.y)) * f;
+          v = eac(d.x / (-d.y));
+        } else if (uEacLayout == 3) {
+          // Upright
+          u = eac(d.x / (-d.y)) * f;
+          v = eac(d.z / (-d.y));
+        } else {
+          // Mode 0: strip 90 CW
+          u = eac(d.z / (-d.y)) * f;
+          v = eac(-d.x / (-d.y));
+        }
         gl_FragColor = texture2D(uTex1, vec2(u, v));
       } else {
-        // Top (+Y) on Track 1, face 2 (rotated 90 CW)
-        float u = (1.0 - f) + eac(-d.z / d.y) * f;
-        float v = eac(-d.x / d.y);
+        // Top (+Y) on Track 1, face 2
+        float u;
+        float v;
+        if (uEacLayout == 1 || uEacLayout == 2) {
+          u = (1.0 - f) + eac(d.z / d.y) * f;
+          v = eac(d.x / d.y);
+        } else if (uEacLayout == 3) {
+          // Upright
+          u = (1.0 - f) + eac(d.x / d.y) * f;
+          v = eac(-d.z / d.y);
+        } else {
+          // Mode 0: strip 90 CW
+          u = (1.0 - f) + eac(-d.z / d.y) * f;
+          v = eac(-d.x / d.y);
+        }
         gl_FragColor = texture2D(uTex1, vec2(u, v));
       }
     }
@@ -151,6 +194,12 @@ export function PhotosphereViewer({
   const [muted, setMuted] = useState(false)
   const [curTime, setCurTime] = useState(0)
   const [duration, setDuration] = useState(0)
+  const [eacLayout, setEacLayout] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('luma_eac_layout') || '0')
+    return Number.isFinite(saved) && saved >= 0 && saved <= 3 ? saved : 0
+  })
+  const eacLayoutRef = useRef(eacLayout)
+  eacLayoutRef.current = eacLayout
 
   // Camera state in refs for zero-React-render 60/120Hz panning
   const camRef = useRef({ yaw: 0, pitch: 0, fov: 75, vYaw: 0, vPitch: 0 })
@@ -201,6 +250,7 @@ export function PhotosphereViewer({
     const uFov = gl.getUniformLocation(prog, 'uFov')
     const uAspect = gl.getUniformLocation(prog, 'uAspect')
     const uMode = gl.getUniformLocation(prog, 'uMode')
+    const uEacLayout = gl.getUniformLocation(prog, 'uEacLayout')
     const uTexAspect = gl.getUniformLocation(prog, 'uTexAspect')
 
     gl.uniform1i(uTex, 0)
@@ -401,6 +451,7 @@ export function PhotosphereViewer({
         gl.uniform1f(uFov, cam.fov)
         gl.uniform1f(uAspect, canvas.width / Math.max(1, canvas.height))
         gl.uniform1i(uMode, dualActive ? 1 : 0)
+        gl.uniform1i(uEacLayout, eacLayoutRef.current)
         gl.uniform1f(uTexAspect, texAspect)
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       }
@@ -617,6 +668,22 @@ export function PhotosphereViewer({
           >
             {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
+          {isDualTrackEAC && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = (eacLayout + 1) % 4
+                setEacLayout(next)
+                localStorage.setItem('luma_eac_layout', String(next))
+                needsDrawRef.current = true
+              }}
+              className="btn-plain px-1.5 py-0.5 text-[11px] font-mono inline-flex items-center gap-1 shrink-0"
+              title="Cycle 360° tile orientation"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span>{eacLayout + 1}/4</span>
+            </button>
+          )}
         </div>
       )}
     </div>
