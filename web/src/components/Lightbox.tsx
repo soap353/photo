@@ -14,10 +14,18 @@ import {
 } from 'lucide-react'
 import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
 
+export interface OriginRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
 interface Props {
   assets: Asset[]
   index: number
   albums: Album[]
+  originRect?: OriginRect | null
   onClose: () => void
   onIndexChange: (i: number) => void
   onAssetUpdated: (a: Asset) => void
@@ -29,6 +37,7 @@ export function Lightbox({
   assets,
   index,
   albums,
+  originRect,
   onClose,
   onIndexChange,
   onAssetUpdated,
@@ -55,10 +64,64 @@ export function Lightbox({
   const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
   const swipeOrigin = useRef<{ x: number; t: number; active: boolean } | null>(null)
   const touchStartTime = useRef(0)
-  const pinchOrigin = useRef<{ dist: number; zoom: number } | null>(null)
+  const pinchOrigin = useRef<{
+    dist: number
+    zoom: number
+    midX: number
+    midY: number
+    panX: number
+    panY: number
+    cx: number
+    cy: number
+  } | null>(null)
   const touchPanOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
   const lastTapRef = useRef(0)
   const didDrag = useRef(false)
+  const [flyStyle, setFlyStyle] = useState<{ transform: string; opacity: number } | null>(() => {
+    if (!originRect) return null
+    const dx = originRect.left + originRect.width / 2 - window.innerWidth / 2
+    const dy = originRect.top + originRect.height / 2 - window.innerHeight / 2
+    const scale = Math.max(0.15, Math.min(0.85, originRect.width / Math.max(1, window.innerWidth * 0.85)))
+    return { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 0.45 }
+  })
+  const [flyingIn, setFlyingIn] = useState(Boolean(originRect))
+
+  useEffect(() => {
+    if (!originRect) return
+    let r2 = 0
+    const r1 = requestAnimationFrame(() => {
+      r2 = requestAnimationFrame(() => {
+        setFlyStyle({ transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 })
+      })
+    })
+    const t = window.setTimeout(() => {
+      setFlyStyle(null)
+      setFlyingIn(false)
+    }, 230)
+    return () => {
+      cancelAnimationFrame(r1)
+      cancelAnimationFrame(r2)
+      window.clearTimeout(t)
+    }
+  }, [])
+
+  // Preload next/previous 2 images asynchronously so swiping is instant
+  useEffect(() => {
+    const offsets = [1, 2, -1, -2]
+    const imgs: HTMLImageElement[] = []
+    for (const off of offsets) {
+      const a = assets[index + off]
+      if (a && a.kind === 'image') {
+        const im = new Image()
+        im.decoding = 'async'
+        im.src = `/api/assets/${a.id}/file`
+        imgs.push(im)
+      }
+    }
+    return () => {
+      imgs.length = 0
+    }
+  }, [index, assets])
   const animTimer = useRef<number | null>(null)
   const wheelSwipeLock = useRef(0)
 
@@ -296,11 +359,22 @@ export function Lightbox({
       onTouchStart={(e) => {
         if (animTarget) return
         if (e.touches.length === 2 && asset.kind === 'image' && !playLive) {
-          const dist = Math.hypot(
-            e.touches[0].clientX - e.touches[1].clientX,
-            e.touches[0].clientY - e.touches[1].clientY
-          )
-          pinchOrigin.current = { dist: Math.max(1, dist), zoom }
+          const t0 = e.touches[0]
+          const t1 = e.touches[1]
+          const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
+          const rect = stageRef.current?.getBoundingClientRect()
+          const cx = rect ? rect.left + rect.width / 2 : window.innerWidth / 2
+          const cy = rect ? rect.top + rect.height / 2 : window.innerHeight / 2
+          pinchOrigin.current = {
+            dist: Math.max(1, dist),
+            zoom,
+            midX: (t0.clientX + t1.clientX) / 2,
+            midY: (t0.clientY + t1.clientY) / 2,
+            panX: pan.x,
+            panY: pan.y,
+            cx,
+            cy,
+          }
           touchPanOrigin.current = null
           setTouchStartX(null)
           setSwipeDx(0)
@@ -323,13 +397,25 @@ export function Lightbox({
       }}
       onTouchMove={(e) => {
         if (e.touches.length === 2 && pinchOrigin.current && asset.kind === 'image' && !playLive) {
-          const dist = Math.hypot(
-            e.touches[0].clientX - e.touches[1].clientX,
-            e.touches[0].clientY - e.touches[1].clientY
-          )
-          const next = Math.min(8, Math.max(1, Number((pinchOrigin.current.zoom * (dist / pinchOrigin.current.dist)).toFixed(2))))
-          setZoom(next)
-          if (next === 1) setPan({ x: 0, y: 0 })
+          const t0 = e.touches[0]
+          const t1 = e.touches[1]
+          const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
+          const midX = (t0.clientX + t1.clientX) / 2
+          const midY = (t0.clientY + t1.clientY) / 2
+          const orig = pinchOrigin.current
+          const nextZoom = Math.min(8, Math.max(1, orig.zoom * (dist / orig.dist)))
+          if (nextZoom <= 1.01) {
+            setZoom(1)
+            setPan({ x: 0, y: 0 })
+          } else {
+            const scaleFactor = nextZoom / orig.zoom
+            const relX = orig.midX - orig.cx
+            const relY = orig.midY - orig.cy
+            const nextPanX = orig.panX * scaleFactor + relX * (1 - scaleFactor) + (midX - orig.midX)
+            const nextPanY = orig.panY * scaleFactor + relY * (1 - scaleFactor) + (midY - orig.midY)
+            setZoom(nextZoom)
+            setPan({ x: nextPanX, y: nextPanY })
+          }
           return
         }
         if (e.touches.length === 1 && zoom > 1 && touchPanOrigin.current) {
@@ -516,8 +602,13 @@ export function Lightbox({
           <div
             className="relative w-full h-full"
             style={{
-              transform: zoom > 1 ? 'none' : `translate3d(${swipeDx}px, 0, 0)`,
-              transition: animTarget ? 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+              transform: flyStyle ? flyStyle.transform : zoom > 1 ? 'none' : `translate3d(${swipeDx}px, 0, 0)`,
+              opacity: flyStyle ? flyStyle.opacity : 1,
+              transition: flyingIn
+                ? 'transform 200ms cubic-bezier(0.2, 0.9, 0.2, 1), opacity 180ms ease-out'
+                : animTarget
+                  ? 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+                  : 'none',
               willChange: 'transform',
             }}
           >
@@ -662,9 +753,13 @@ export function Lightbox({
                         style={
                           isCurrent
                             ? {
-                                transform: zoom > 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
+                                transform: zoom > 1 ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` : 'none',
                                 cursor: zoom > 1 ? 'grab' : 'pointer',
-                                transition: dragOrigin.current ? 'none' : 'transform 140ms ease-out',
+                                transition:
+                                  dragOrigin.current || pinchOrigin.current || touchPanOrigin.current
+                                    ? 'none'
+                                    : 'transform 140ms ease-out',
+                                willChange: zoom > 1 ? 'transform' : undefined,
                               }
                             : { cursor: 'pointer' }
                         }

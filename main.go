@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"github.com/soap353/photo/internal/auth"
 	"github.com/soap353/photo/internal/db"
 	"github.com/soap353/photo/internal/media"
+	"github.com/soap353/photo/internal/tlsutil"
 	"github.com/soap353/photo/internal/web"
 )
 
@@ -25,10 +27,13 @@ var buildCommit = "dev"
 
 func main() {
 	host := flag.String("host", "0.0.0.0", "Bind host (0.0.0.0 exposes Luma on your local network)")
-	portFlag := flag.Int("port", 8080, "HTTP port")
+	portFlag := flag.Int("port", 8080, "Server port")
 	dataDir := flag.String("data", "./luma-data", "Data directory for SQLite, library (MM/DD/YYYY), and thumbnails")
 	noAuth := flag.Bool("no-auth", false, "Trusted LAN mode: disable master login (password-locked albums still require unlock)")
-	workers := flag.Int("workers", 2, "Thumbnail worker count (keep low on 4GB RAM systems)")
+	workers := flag.Int("workers", 0, "Thumbnail worker count (0 = auto: 2-4 workers based on CPU)")
+	httpOnly := flag.Bool("http", false, "Disable HTTPS and serve plain HTTP instead")
+	tlsCert := flag.String("tls-cert", "", "Path to custom TLS certificate PEM (optional)")
+	tlsKey := flag.String("tls-key", "", "Path to custom TLS private key PEM (optional)")
 	flag.Parse()
 
 	portExplicit := false
@@ -60,6 +65,21 @@ func main() {
 	scanner.StartPeriodic(15 * time.Minute)
 
 	srv := api.NewServer(conn, authMgr, ingestor, thumbs, scanner, activePort, web.FS(), buildCommit)
+
+	useTLS := !*httpOnly
+	var certPath, keyPath, caCertPath string
+	if useTLS {
+		if *tlsCert != "" && *tlsKey != "" {
+			certPath, keyPath = *tlsCert, *tlsKey
+		} else {
+			caCertPath, certPath, keyPath, err = tlsutil.EnsureCerts(filepath.Join(*dataDir, "certs"), api.LANIPs())
+			if err != nil {
+				log.Printf("TLS cert generation failed (%v), falling back to HTTP", err)
+				useTLS = false
+			}
+		}
+	}
+	srv.SetTLSInfo(useTLS, caCertPath)
 
 	addr := fmt.Sprintf("%s:%d", *host, activePort)
 	if *host == "0.0.0.0" {
@@ -99,13 +119,25 @@ func main() {
 		_ = httpServer.Shutdown(ctx)
 	}()
 
-	log.Printf("Luma personal local-cloud running (commit: %s, data: %s, ffmpeg: %v)", buildCommit, *dataDir, thumbs.HasFFmpeg())
-	log.Printf("  Local:   http://localhost:%d", activePort)
-	for _, u := range api.LANURLs(activePort) {
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	log.Printf("Luma personal local-cloud running (commit: %s, data: %s, https: %v, ffmpeg: %v)", buildCommit, *dataDir, useTLS, thumbs.HasFFmpeg())
+	log.Printf("  Local:   %s://localhost:%d", scheme, activePort)
+	for _, u := range api.LANURLs(activePort, useTLS) {
 		log.Printf("  Network: %s", u)
 	}
+	if useTLS && caCertPath != "" {
+		log.Printf("  Trust CA once for green padlock: %s://localhost:%d/ca.crt", scheme, activePort)
+	}
 
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if useTLS {
+		err = httpServer.ListenAndServeTLS(certPath, keyPath)
+	} else {
+		err = httpServer.ListenAndServe()
+	}
+	if err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}
 

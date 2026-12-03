@@ -152,7 +152,8 @@ button, a {
   flex-basis: calc(var(--row-h, 180px) * var(--ar, 1.333));
   max-width: 100%;
   content-visibility: auto;
-  contain-intrinsic-size: 180px;
+  contain-intrinsic-size: auto 160px;
+  contain: layout paint;
   cursor: pointer;
 }
 

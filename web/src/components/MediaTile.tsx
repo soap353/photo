@@ -70,6 +70,7 @@ export function MediaTile({
 
   return (
     <div
+      data-asset-id={asset.id}
       onClick={(e) => {
         onClick(e)
       }}

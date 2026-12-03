@@ -11,10 +11,10 @@ import {
   Plus,
   Trash2,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react'
 import { Album, api, Asset, formatDuration } from '../api'
+import { OriginRect } from './Lightbox'
+import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
 
 interface Props {
   albums: Album[]
@@ -28,7 +28,7 @@ interface Props {
   maxRowH?: number
   onRowHeightChange?: (h: number) => void
   onRefresh: () => void
-  onOpenAsset: (assets: Asset[], index: number) => void
+  onOpenAsset: (assets: Asset[], index: number, originRect?: OriginRect) => void
   onToast: (msg: string) => void
 }
 
@@ -64,6 +64,16 @@ export function AlbumsView({
   // Album Select Mode
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const albumGridRef = useRef<HTMLDivElement>(null)
+  const pinchDistRef = useRef<number | null>(null)
+  const pinchStartHRef = useRef<number>(rowHeight)
+
+  useDragBoxSelect({
+    enabled: Boolean(activeAlbum) && selectMode,
+    containerRef: albumGridRef,
+    selectedIds,
+    onSelectionChange: setSelectedIds,
+  })
 
   useEffect(() => {
     onActiveAlbumChange?.(activeAlbum ? activeAlbum.id : null)
@@ -285,28 +295,6 @@ export function AlbumsView({
           </div>
         </div>
 
-        {/* Mobile Zoom Bar for Album View */}
-        {onRowHeightChange && (
-          <div className="flex sm:hidden items-center justify-end gap-1.5 pb-1.5 border-b text-xs" style={{ borderColor: 'var(--line-color)', color: 'var(--text-secondary)' }}>
-            <button onClick={() => onRowHeightChange(Math.max(minRowH, rowHeight - 20))} className="btn-plain p-1" aria-label="Zoom out">
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <input
-              type="range"
-              aria-label="Album zoom"
-              min={minRowH}
-              max={maxRowH}
-              step={5}
-              value={rowHeight}
-              onChange={(e) => onRowHeightChange(Number(e.target.value))}
-              className="w-24 accent-[var(--accent)]"
-            />
-            <button onClick={() => onRowHeightChange(Math.min(maxRowH, rowHeight + 20))} className="btn-plain p-1" aria-label="Zoom in">
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
         {albumAssets.length === 0 ? (
           <div className="glass rounded-3xl p-12 text-center space-y-2">
             <FolderOpen className="w-8 h-8 mx-auto opacity-50" />
@@ -316,14 +304,48 @@ export function AlbumsView({
             </p>
           </div>
         ) : (
-          <div className="justified-grid" style={{ ['--row-h' as string]: `${rowHeight}px` }}>
+          <div
+            ref={albumGridRef}
+            className="justified-grid"
+            style={{ ['--row-h' as string]: `${rowHeight}px` }}
+            onTouchStart={(e) => {
+              if (e.touches.length === 2 && onRowHeightChange) {
+                pinchDistRef.current = Math.hypot(
+                  e.touches[0].clientX - e.touches[1].clientX,
+                  e.touches[0].clientY - e.touches[1].clientY
+                )
+                pinchStartHRef.current = rowHeight
+              }
+            }}
+            onTouchMove={(e) => {
+              if (e.touches.length === 2 && pinchDistRef.current && onRowHeightChange) {
+                const dist = Math.hypot(
+                  e.touches[0].clientX - e.touches[1].clientX,
+                  e.touches[0].clientY - e.touches[1].clientY
+                )
+                const next = Math.min(maxRowH, Math.max(minRowH, Math.round(pinchStartHRef.current * (dist / pinchDistRef.current))))
+                onRowHeightChange(next)
+              }
+            }}
+            onTouchEnd={() => {
+              pinchDistRef.current = null
+            }}
+          >
             {albumAssets.map((a, idx) => {
               const ar = a.width > 0 && a.height > 0 ? Math.min(2.6, Math.max(0.45, a.width / a.height)) : 1.333
               const selected = selectedIds.has(a.id)
               return (
                 <div
                   key={a.id}
-                  onClick={() => (selectMode ? toggleSelect(a.id) : onOpenAsset(albumAssets, idx))}
+                  data-asset-id={a.id}
+                  onClick={(e) => {
+                    if (selectMode) {
+                      toggleSelect(a.id)
+                    } else {
+                      const r = e.currentTarget.getBoundingClientRect()
+                      onOpenAsset(albumAssets, idx, { left: r.left, top: r.top, width: r.width, height: r.height })
+                    }
+                  }}
                   className="justified-tile"
                   style={{
                     ['--ar' as string]: ar,

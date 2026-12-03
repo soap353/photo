@@ -56,7 +56,13 @@ func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
 		log.Printf("Using ffmpeg: %s", ffmpeg)
 	}
 	if workers < 1 {
-		workers = 2
+		workers = runtime.NumCPU() / 2
+		if workers < 2 {
+			workers = 2
+		}
+		if workers > 4 {
+			workers = 4
+		}
 	}
 	p := &ThumbPool{
 		db:       db,
@@ -201,7 +207,7 @@ func (p *ThumbPool) process(job ThumbJob) error {
 	smPath := filepath.Join(p.thumbDir, job.SHA256+"_sm.jpg")
 	if _, err := os.Stat(outPath); err == nil {
 		if _, err2 := os.Stat(smPath); err2 != nil {
-			_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
+			_, _, _ = generateImageThumb(outPath, smPath, 1, 140, 65)
 		}
 		dhash := ComputeDHash(smPath)
 		if dhash == "" {
@@ -213,7 +219,7 @@ func (p *ThumbPool) process(job ThumbJob) error {
 
 	switch job.Kind {
 	case "image":
-		w, h, err := generateImageThumb(job.StoragePath, outPath, job.Orientation, 640, 82)
+		w, h, err := generateImageThumb(job.StoragePath, outPath, job.Orientation, 400, 72)
 		if err != nil && p.ffmpeg != "" {
 			// Fallback to FFmpeg for HEIC, AVIF, TIFF, BMP, TGA, etc.
 			if ffErr := p.ffmpegImageThumb(job.StoragePath, outPath); ffErr == nil {
@@ -223,7 +229,7 @@ func (p *ThumbPool) process(job ThumbJob) error {
 		if err != nil {
 			return err
 		}
-		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
+		_, _, _ = generateImageThumb(outPath, smPath, 1, 140, 65)
 		dhash := ComputeDHash(smPath)
 		if dhash == "" {
 			dhash = ComputeDHash(outPath)
@@ -247,8 +253,8 @@ func (p *ThumbPool) process(job ThumbJob) error {
 			"-ss", seek,
 			"-i", job.StoragePath,
 			"-vframes", "1",
-			"-vf", "scale=640:-1",
-			"-q:v", "4",
+			"-vf", "scale=400:-1",
+			"-q:v", "6",
 			outPath,
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -257,14 +263,14 @@ func (p *ThumbPool) process(job ThumbJob) error {
 				"-y", "-loglevel", "error",
 				"-i", job.StoragePath,
 				"-vframes", "1",
-				"-q:v", "4",
+				"-q:v", "6",
 				outPath,
 			)
 			if out0, err2 := cmd0.CombinedOutput(); err2 != nil {
 				return fmt.Errorf("ffmpeg thumb: %w (%s / %s)", err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out0)))
 			}
 		}
-		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
+		_, _, _ = generateImageThumb(outPath, smPath, 1, 140, 65)
 		dhash := ComputeDHash(smPath)
 		if dhash == "" {
 			dhash = ComputeDHash(outPath)

@@ -23,7 +23,8 @@ import {
 } from 'lucide-react'
 import { Album, api, AppSettings, Asset, DiskStats, StatusResponse } from './api'
 import { AuthGate } from './components/AuthGate'
-import { Lightbox } from './components/Lightbox'
+import { Lightbox, OriginRect } from './components/Lightbox'
+import { useDragBoxSelect } from './hooks/useDragBoxSelect'
 import { AlbumsView } from './components/AlbumsView'
 import { FilesView } from './components/FilesView'
 import { SettingsPage } from './components/SettingsModal'
@@ -148,17 +149,15 @@ function LumaApp() {
   const [batchPicker, setBatchPicker] = useState<'album' | 'tag' | null>(null)
   const [batchTagInput, setBatchTagInput] = useState('')
 
-  const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number } | null>(null)
+  const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number; originRect?: OriginRect } | null>(null)
   const [uploadPct, setUploadPct] = useState<number | null>(null)
   const [uploadCount, setUploadCount] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [toast, setToast] = useState('')
-  const [scrollDate, setScrollDate] = useState('')
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadAlbumRef = useRef<string | undefined>(undefined)
   const toastTimer = useRef<number | undefined>(undefined)
-  const scrollTimer = useRef<number | undefined>(undefined)
   const gridRef = useRef<HTMLDivElement>(null)
   const pinchStartDist = useRef<number | null>(null)
   const pinchStartHeight = useRef<number>(rowHeight)
@@ -237,28 +236,12 @@ function LumaApp() {
     return () => window.removeEventListener('wheel', onWheel)
   }, [tab, lightbox, minRowH, maxRowH])
 
-  useEffect(() => {
-    const onScroll = () => {
-      if (tab !== 'photos' || mediaAssets.length === 0 || !gridRef.current) return
-      const rect = gridRef.current.getBoundingClientRect()
-      const estCols = Math.max(1, Math.round(rect.width / (clampedRowH * 1.33)))
-      const scrolledIntoGrid = Math.max(0, 120 - rect.top)
-      const rowIdx = Math.floor(scrolledIntoGrid / Math.max(1, clampedRowH))
-      const assetIdx = Math.min(mediaAssets.length - 1, Math.max(0, rowIdx * estCols))
-      const a = mediaAssets[assetIdx]
-      if (a) {
-        const label =
-          sortBy.startsWith('added_')
-            ? new Date(a.createdAt).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
-            : a.dateGroup
-        setScrollDate(label)
-        window.clearTimeout(scrollTimer.current)
-        scrollTimer.current = window.setTimeout(() => setScrollDate(''), 1100)
-      }
-    }
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => window.removeEventListener('scroll', onScroll)
-  }, [tab, mediaAssets, clampedRowH, sortBy])
+  useDragBoxSelect({
+    enabled: tab === 'photos' && selectMode,
+    containerRef: gridRef,
+    selectedIds,
+    onSelectionChange: setSelectedIds,
+  })
 
   const loadStatus = useCallback(async () => {
     const s = await api.status()
@@ -677,45 +660,42 @@ function LumaApp() {
         }}
       />
 
-      {/* Immich-Inspired Top Bar: Logo + Integrated Search/Filter + Zoom + Upload */}
+      {/* Top Bar: Single row on mobile (Logo + Search/Filter), full actions on desktop */}
       <header className="sticky top-0 z-30 border-b px-4 sm:px-6 pt-[env(safe-area-inset-top)] sm:h-[53px] flex flex-col justify-center" style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}>
-        <div className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="py-3 sm:py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 shrink-0">
-            <button onClick={() => setMobileMenuOpen(true)} title="Menu" className="btn-plain sm:hidden p-1 -ml-1">
-              <Menu className="w-5 h-5" />
-            </button>
-            <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => handleSidebarNavigate('photos')} />
-            <span className="font-semibold tracking-tight text-sm cursor-pointer" onClick={() => handleSidebarNavigate('photos')}>Luma</span>
+            <img src="/icon.svg" alt="Luma" className="w-8 h-8 sm:w-7 sm:h-7 shrink-0 cursor-pointer" onClick={() => handleSidebarNavigate('photos')} />
+            <span className="hidden sm:inline font-semibold tracking-tight text-sm cursor-pointer" onClick={() => handleSidebarNavigate('photos')}>Luma</span>
             <button onClick={() => handleSidebarNavigate('settings')} className="btn-plain hidden lg:inline-flex items-center gap-1.5 text-[11px] ml-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
               {lanLabel}
             </button>
           </div>
 
-          {/* Search Bar with Inline Filter/Sort Icon (Immich style, flat zinc-grey) */}
-          <div className="order-3 sm:order-2 w-full sm:flex-1 sm:max-w-xl flex items-center gap-3">
+          {/* Search Bar with Inline Filter/Sort Icon */}
+          <div className="flex-1 sm:max-w-xl flex items-center gap-3 min-w-0">
             <div
-              className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-lg relative"
+              className="flex-1 flex items-center gap-2.5 px-3.5 py-2 sm:px-3 sm:py-1.5 rounded-xl sm:rounded-lg relative"
               style={{ background: 'var(--pill-active)' }}
               ref={filterMenuRef}
             >
-              <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
+              <Search className="w-4 h-4 sm:w-3.5 sm:h-3.5 opacity-55 shrink-0" />
               <input
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value)
                   if (tab !== 'photos' && !(tab === 'albums' && activeAlbumId)) navigate('photos')
                 }}
-                placeholder="Search photos, MM/DD/YYYY, camera, tags..."
-                className="bg-transparent outline-none text-xs w-full"
+                placeholder="Search photos, dates, tags..."
+                className="bg-transparent outline-none text-base sm:text-xs w-full"
               />
               <button
                 onClick={() => setShowFilterMenu((v) => !v)}
                 title="Filter & Sort"
-                className="btn-plain p-0.5 shrink-0"
+                className="btn-plain p-1 sm:p-0.5 shrink-0"
                 style={{ color: showFilterMenu ? 'var(--text-primary)' : 'var(--text-secondary)' }}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <SlidersHorizontal className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
 
               {showFilterMenu && (
@@ -809,8 +789,8 @@ function LumaApp() {
             </div>
           </div>
 
-          {/* Right Actions: Select + Zoom + Upload + Lock */}
-          <div className="order-2 sm:order-3 flex items-center gap-3.5 shrink-0">
+          {/* Right Actions (Desktop only; mobile uses bottom bar for Menu + Upload) */}
+          <div className="hidden sm:flex items-center gap-3.5 shrink-0">
             {tab === 'photos' && (
               <>
                 <button
@@ -846,9 +826,6 @@ function LumaApp() {
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Upload</span>
-            </button>
-            <button onClick={() => handleSidebarNavigate('settings')} title="Settings" className="btn-plain sm:hidden p-1">
-              <Settings className="w-4 h-4" />
             </button>
             {status.authMode === 'password' && (
               <button
@@ -891,32 +868,19 @@ function LumaApp() {
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
 
-        <main className="flex-1 min-w-0 px-3 sm:px-6 pt-3 pb-20 sm:pb-12">
+        <main className="flex-1 min-w-0 px-4 sm:px-6 pt-3 pb-24 sm:pb-12">
           {tab === 'photos' && (
             <div className="flex gap-2">
               <div className="flex-1 min-w-0 space-y-3">
-                {/* Mobile-only compact Select + Zoom strip */}
-                <div className="flex sm:hidden items-center justify-between gap-2 pb-1.5 border-b" style={{ borderColor: 'var(--line-color)' }}>
+                {/* Mobile Select Bar (pinch-to-zoom replaces zoom slider) */}
+                <div className="flex sm:hidden items-center justify-between gap-2 pb-1">
                   <button
                     onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                    className={`btn-plain py-0.5 text-xs inline-flex items-center gap-1 ${selectMode ? 'btn-accent' : ''}`}
+                    className={`btn-plain py-1.5 px-1 text-sm font-medium inline-flex items-center gap-1.5 ${selectMode ? 'btn-accent' : ''}`}
                   >
-                    <CheckSquare className="w-3.5 h-3.5" />
+                    <CheckSquare className="w-4 h-4" />
                     <span>{selectMode ? 'Done' : 'Select'}</span>
                   </button>
-                  <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    <button onClick={() => setRowHeight((h) => Math.max(minRowH, h - 20))} className="btn-plain p-1"><ZoomOut className="w-3.5 h-3.5" /></button>
-                    <input
-                      type="range"
-                      min={minRowH}
-                      max={maxRowH}
-                      step={5}
-                      value={clampedRowH}
-                      onChange={(e) => setRowHeight(Number(e.target.value))}
-                      className="w-24 accent-[var(--accent)]"
-                    />
-                    <button onClick={() => setRowHeight((h) => Math.min(maxRowH, h + 20))} className="btn-plain p-1"><ZoomIn className="w-3.5 h-3.5" /></button>
-                  </div>
                 </div>
 
                 {/* Tags quick-filter strip when Tags is selected in sidebar */}
@@ -1031,7 +995,12 @@ function LumaApp() {
                             if (!selectMode) setSelectMode(true)
                             toggleTileSelect(idx, e.shiftKey)
                           } else {
-                            setLightbox({ assets: mediaAssets, index: idx })
+                            const r = e.currentTarget.getBoundingClientRect()
+                            setLightbox({
+                              assets: mediaAssets,
+                              index: idx,
+                              originRect: { left: r.left, top: r.top, width: r.width, height: r.height },
+                            })
                           }
                         }}
                       />
@@ -1067,7 +1036,7 @@ function LumaApp() {
               maxRowH={maxRowH}
               onRowHeightChange={setRowHeight}
               onRefresh={loadLibrary}
-              onOpenAsset={(assets, index) => setLightbox({ assets, index })}
+              onOpenAsset={(assets, index, originRect) => setLightbox({ assets, index, originRect })}
               onToast={showToast}
             />
           )}
@@ -1092,13 +1061,6 @@ function LumaApp() {
           )}
         </main>
       </div>
-
-      {/* Brief Floating Translucent Date Pill on Scroll */}
-      {scrollDate && tab === 'photos' && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 glass-strong rounded-full px-3.5 py-1 text-xs font-medium pointer-events-none">
-          {scrollDate}
-        </div>
-      )}
 
       {/* Batch Multi-Select Bottom Bar (replaces mobile nav cleanly when active) */}
       {selectMode && selectedIds.size > 0 && (
@@ -1169,36 +1131,23 @@ function LumaApp() {
         </div>
       )}
 
-      {/* Flush Mobile Bottom Glass Navigation (hidden while Select bar is shown) */}
+      {/* Mobile Bottom Bar: Menu (opens sidebar) + Upload, with generous edge padding & larger touch targets */}
       {!(selectMode && selectedIds.size > 0) && (
-        <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 glass-strong px-3 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] flex items-center justify-around text-xs">
-          {(
-            [
-              ['photos', 'Photos', ImageIcon],
-              ['albums', 'Albums', FolderHeart],
-              ['files', 'Files', FileText],
-              ['settings', 'Settings', Settings],
-            ] as const
-          ).map(([key, label, Icon]) => {
-            const active =
-              key === 'photos'
-                ? activeNavSection === 'photos' || activeNavSection === 'favorites' || activeNavSection === 'tags'
-                : key === 'settings'
-                  ? activeNavSection === 'settings' || activeNavSection === 'utilities' || activeNavSection === 'trash'
-                  : tab === key
-            return (
-              <button
-                key={key}
-                onClick={() => {
-                  handleSidebarNavigate(key)
-                }}
-                className={`btn-plain py-1 inline-flex items-center gap-1 ${active ? 'btn-tab-active' : ''}`}
-              >
-                <Icon className="w-4 h-4" />
-                <span>{label}</span>
-              </button>
-            )
-          })}
+        <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 glass-strong border-t px-7 py-3.5 pb-[max(0.95rem,env(safe-area-inset-bottom))] flex items-center justify-between text-sm font-medium" style={{ borderColor: 'var(--line-color)' }}>
+          <button
+            onClick={() => setMobileMenuOpen(true)}
+            className="btn-plain py-1.5 px-2 inline-flex items-center gap-2.5 text-sm font-medium"
+          >
+            <Menu className="w-5 h-5" />
+            <span>Menu</span>
+          </button>
+          <button
+            onClick={() => triggerUpload(tab === 'albums' && activeAlbumId ? activeAlbumId : undefined)}
+            className="btn-plain btn-accent py-1.5 px-2 inline-flex items-center gap-2 text-sm font-medium"
+          >
+            <Upload className="w-5 h-5" />
+            <span>Upload</span>
+          </button>
         </nav>
       )}
 
@@ -1239,6 +1188,7 @@ function LumaApp() {
           assets={lightbox.assets}
           index={lightbox.index}
           albums={albums}
+          originRect={lightbox.originRect}
           onClose={() => setLightbox(null)}
           onIndexChange={(i) => setLightbox((prev) => (prev ? { ...prev, index: i } : null))}
           onAssetUpdated={(updated) => {
