@@ -60,11 +60,16 @@ export function Lightbox({
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [swipeDx, setSwipeDx] = useState(0)
-  const [animTarget, setAnimTarget] = useState<{ dx: number; nextIndex: number | null } | null>(null)
+  const [dismissDy, setDismissDy] = useState(0)
+  const [dismissAnim, setDismissAnim] = useState<{ dy: number; scale: number; closing: boolean; ms: number } | null>(null)
+  const [animTarget, setAnimTarget] = useState<{ dx: number; nextIndex: number | null; ms: number } | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
-  const swipeOrigin = useRef<{ x: number; t: number; active: boolean } | null>(null)
-  const touchStartTime = useRef(0)
+  const swipeOrigin = useRef<{ x: number; y: number; axis: 'x' | 'y' | null; active: boolean } | null>(null)
+  const touchOrigin = useRef<{ x: number; y: number; axis: 'x' | 'y' | null } | null>(null)
+  const velSamples = useRef<{ x: number; y: number; t: number }[]>([])
+  const panCoastRaf = useRef<number | null>(null)
+  const dismissTimer = useRef<number | null>(null)
   const pinchOrigin = useRef<{
     dist: number
     zoom: number
@@ -132,6 +137,61 @@ export function Lightbox({
     return (stageRef.current?.clientWidth || window.innerWidth) + SLIDE_GAP
   }
 
+  function recordSample(x: number, y: number) {
+    const now = performance.now()
+    const list = velSamples.current
+    list.push({ x, y, t: now })
+    const cutoff = now - 90
+    while (list.length > 2 && list[0].t < cutoff) {
+      list.shift()
+    }
+  }
+
+  function getVelocity(): { vx: number; vy: number } {
+    const list = velSamples.current
+    if (list.length < 2) return { vx: 0, vy: 0 }
+    const last = list[list.length - 1]
+    const first = list[0]
+    const dt = last.t - first.t
+    if (dt < 8) return { vx: 0, vy: 0 }
+    return {
+      vx: (last.x - first.x) / dt,
+      vy: (last.y - first.y) / dt,
+    }
+  }
+
+  function stopPanCoast() {
+    if (panCoastRaf.current !== null) {
+      cancelAnimationFrame(panCoastRaf.current)
+      panCoastRaf.current = null
+    }
+  }
+
+  function startPanCoast(vx: number, vy: number) {
+    stopPanCoast()
+    if (Math.hypot(vx, vy) < 0.18) return
+    let curVx = vx
+    let curVy = vy
+    let lastT = performance.now()
+    const tick = (now: number) => {
+      const dt = Math.min(32, Math.max(1, now - lastT))
+      lastT = now
+      const decay = Math.pow(0.92, dt / 16.67)
+      setPan((prev) => ({
+        x: prev.x + curVx * dt,
+        y: prev.y + curVy * dt,
+      }))
+      curVx *= decay
+      curVy *= decay
+      if (Math.hypot(curVx, curVy) > 0.03) {
+        panCoastRaf.current = requestAnimationFrame(tick)
+      } else {
+        panCoastRaf.current = null
+      }
+    }
+    panCoastRaf.current = requestAnimationFrame(tick)
+  }
+
   function flushPendingAnimation(): number {
     if (animTimer.current !== null) {
       window.clearTimeout(animTimer.current)
@@ -149,14 +209,17 @@ export function Lightbox({
     return index
   }
 
-  function animateTo(nextIndex: number | null, baseIndex = index) {
+  function animateTo(nextIndex: number | null, baseIndex = index, vx = 0) {
     if (animTimer.current !== null) {
       window.clearTimeout(animTimer.current)
       animTimer.current = null
     }
     const step = getSlideStep()
     const targetDx = nextIndex === null ? 0 : nextIndex > baseIndex ? -step : step
-    setAnimTarget({ dx: targetDx, nextIndex })
+    const remaining = Math.abs(targetDx - swipeDx)
+    const speed = Math.max(1.1, Math.abs(vx) * 1.15)
+    const ms = nextIndex === null ? 210 : Math.round(Math.max(115, Math.min(250, remaining / speed)))
+    setAnimTarget({ dx: targetDx, nextIndex, ms })
     setSwipeDx(targetDx)
     animTimer.current = window.setTimeout(() => {
       animTimer.current = null
@@ -165,12 +228,44 @@ export function Lightbox({
       if (nextIndex !== null) {
         onIndexChange(nextIndex)
       }
-    }, 190)
+    }, ms)
+  }
+
+  function finishVerticalDismiss(rawDy: number, vy: number) {
+    if (dismissTimer.current !== null) {
+      window.clearTimeout(dismissTimer.current)
+      dismissTimer.current = null
+    }
+    const vh = window.innerHeight || 800
+    const distThreshold = Math.min(165, vh * 0.22)
+    const isQuickFlick = Math.abs(vy) > 0.55 && Math.abs(rawDy) > 12
+    const shouldClose = Math.abs(rawDy) > distThreshold || isQuickFlick
+    if (shouldClose) {
+      const dir = Math.abs(vy) > 0.25 ? (vy > 0 ? 1 : -1) : rawDy >= 0 ? 1 : -1
+      const targetY = dir * (vh * 0.72)
+      const remaining = Math.max(80, Math.abs(targetY - rawDy))
+      const ms = Math.round(Math.max(120, Math.min(240, remaining / Math.max(0.9, Math.abs(vy) * 1.1))))
+      setDismissAnim({ dy: targetY, scale: 0.3, closing: true, ms })
+      setDismissDy(targetY)
+      dismissTimer.current = window.setTimeout(() => {
+        dismissTimer.current = null
+        onClose()
+      }, ms)
+    } else if (rawDy !== 0) {
+      const ms = 220
+      setDismissAnim({ dy: 0, scale: 1, closing: false, ms })
+      setDismissDy(0)
+      dismissTimer.current = window.setTimeout(() => {
+        dismissTimer.current = null
+        setDismissAnim(null)
+      }, ms)
+    }
   }
 
   const activeVideoRef = useRef<HTMLVideoElement | null>(null)
 
   useEffect(() => {
+    stopPanCoast()
     setPlayLive(false)
     setVideoFallback(false)
     setVideoReady(false)
@@ -189,7 +284,9 @@ export function Lightbox({
 
   useEffect(() => {
     return () => {
+      stopPanCoast()
       if (animTimer.current !== null) window.clearTimeout(animTimer.current)
+      if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
     }
   }, [])
 
@@ -241,20 +338,25 @@ export function Lightbox({
   }
 
   function handleMouseDown(e: React.MouseEvent) {
+    if (dismissAnim?.closing) return
+    stopPanCoast()
     if (animTarget) flushPendingAnimation()
     didDrag.current = false
+    velSamples.current = []
+    recordSample(e.clientX, e.clientY)
     if (zoom > 1) {
       e.preventDefault()
       dragOrigin.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y }
       return
     }
     if ((e.target as HTMLElement).tagName === 'VIDEO') return
-    swipeOrigin.current = { x: e.clientX, t: Date.now(), active: true }
+    swipeOrigin.current = { x: e.clientX, y: e.clientY, axis: null, active: true }
   }
 
   function handleMouseMove(e: React.MouseEvent) {
     if (dragOrigin.current) {
       didDrag.current = true
+      recordSample(e.clientX, e.clientY)
       setPan({
         x: dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
         y: dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
@@ -262,33 +364,58 @@ export function Lightbox({
       return
     }
     if (swipeOrigin.current?.active) {
+      recordSample(e.clientX, e.clientY)
       const rawDx = e.clientX - swipeOrigin.current.x
-      if (Math.abs(rawDx) > 5) didDrag.current = true
-      setSwipeDx(applyDragResistance(rawDx))
+      const rawDy = e.clientY - swipeOrigin.current.y
+      if (!swipeOrigin.current.axis && Math.hypot(rawDx, rawDy) > 7) {
+        swipeOrigin.current.axis = Math.abs(rawDy) > Math.abs(rawDx) * 1.15 ? 'y' : 'x'
+      }
+      if (Math.abs(rawDx) > 5 || Math.abs(rawDy) > 5) didDrag.current = true
+      if (swipeOrigin.current.axis === 'y') {
+        if (dismissAnim && !dismissAnim.closing) {
+          if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
+          setDismissAnim(null)
+        }
+        setSwipeDx(0)
+        setDismissDy(rawDy)
+      } else if (swipeOrigin.current.axis === 'x') {
+        setDismissDy(0)
+        setSwipeDx(applyDragResistance(rawDx))
+      }
     }
   }
 
-  function finishSwipe(rawDx: number, elapsedMs: number) {
+  function finishSwipe(rawDx: number, vx: number) {
     const step = getSlideStep()
-    const velocity = Math.abs(rawDx) / Math.max(1, elapsedMs)
     const threshold = Math.min(120, step * 0.22)
-    const shouldAdvance = Math.abs(rawDx) > threshold || (velocity > 0.35 && Math.abs(rawDx) > 20)
-    if (shouldAdvance && rawDx < 0 && index < assets.length - 1) {
-      animateTo(index + 1)
-    } else if (shouldAdvance && rawDx > 0 && index > 0) {
-      animateTo(index - 1)
+    const isQuickFlick = Math.abs(vx) > 0.35 && Math.abs(rawDx) > 16
+    const shouldAdvance = Math.abs(rawDx) > threshold || isQuickFlick
+    const dirLeft = Math.abs(vx) > 0.2 ? vx < 0 : rawDx < 0
+    if (shouldAdvance && dirLeft && index < assets.length - 1) {
+      animateTo(index + 1, index, vx)
+    } else if (shouldAdvance && !dirLeft && index > 0) {
+      animateTo(index - 1, index, vx)
     } else if (swipeDx !== 0) {
-      animateTo(null)
+      animateTo(null, index, vx)
     }
   }
 
   function handleMouseUp(e: React.MouseEvent) {
-    dragOrigin.current = null
+    if (dragOrigin.current) {
+      dragOrigin.current = null
+      const { vx, vy } = getVelocity()
+      startPanCoast(vx, vy)
+      return
+    }
     if (swipeOrigin.current?.active) {
-      const rawDx = e.clientX - swipeOrigin.current.x
-      const elapsed = Date.now() - swipeOrigin.current.t
+      const origin = swipeOrigin.current
       swipeOrigin.current = null
-      finishSwipe(rawDx, elapsed)
+      const { vx, vy } = getVelocity()
+      if (origin.axis === 'y') {
+        finishVerticalDismiss(e.clientY - origin.y, vy)
+      } else {
+        finishSwipe(e.clientX - origin.x, vx)
+      }
     }
   }
 
@@ -374,14 +501,21 @@ export function Lightbox({
     return x < padX || x > rect.width - padX || y < padY || y > rect.height - padY
   }
 
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800
+  const dismissProgress = Math.min(1, Math.abs(dismissDy) / (vh * 0.45))
+  const dismissScale = dismissAnim ? dismissAnim.scale : Math.max(0.42, 1 - dismissProgress * 0.52)
+  const stageBackdropOpacity = dismissAnim?.closing ? 0 : Math.max(0, 1 - dismissProgress * 1.15)
+  const uiFadeOpacity = uiHidden ? 0 : stageBackdropOpacity
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col"
-      style={{ background: 'var(--backdrop)', backdropFilter: 'blur(24px)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
       onTouchStart={(e) => {
+        if (dismissAnim?.closing) return
+        stopPanCoast()
         if (animTarget) flushPendingAnimation()
         if (e.touches.length === 2 && asset.kind === 'image' && !playLive) {
           const t0 = e.touches[0]
@@ -401,22 +535,28 @@ export function Lightbox({
             cy,
           }
           touchPanOrigin.current = null
+          touchOrigin.current = null
           setTouchStartX(null)
           setSwipeDx(0)
+          setDismissDy(0)
           return
         }
         if (e.touches.length === 1) {
+          const t = e.touches[0]
           didDrag.current = false
+          velSamples.current = []
+          recordSample(t.clientX, t.clientY)
           if (zoom > 1) {
             touchPanOrigin.current = {
-              x: e.touches[0].clientX,
-              y: e.touches[0].clientY,
+              x: t.clientX,
+              y: t.clientY,
               panX: pan.x,
               panY: pan.y,
             }
+            touchOrigin.current = null
           } else {
-            setTouchStartX(e.touches[0].clientX)
-            touchStartTime.current = Date.now()
+            setTouchStartX(t.clientX)
+            touchOrigin.current = { x: t.clientX, y: t.clientY, axis: null }
           }
         }
       }}
@@ -444,8 +584,10 @@ export function Lightbox({
           return
         }
         if (e.touches.length === 1 && zoom > 1 && touchPanOrigin.current) {
-          const dx = e.touches[0].clientX - touchPanOrigin.current.x
-          const dy = e.touches[0].clientY - touchPanOrigin.current.y
+          const t = e.touches[0]
+          recordSample(t.clientX, t.clientY)
+          const dx = t.clientX - touchPanOrigin.current.x
+          const dy = t.clientY - touchPanOrigin.current.y
           if (Math.abs(dx) > 4 || Math.abs(dy) > 4) didDrag.current = true
           setPan({
             x: touchPanOrigin.current.panX + dx,
@@ -453,10 +595,26 @@ export function Lightbox({
           })
           return
         }
-        if (touchStartX !== null && e.touches.length === 1 && zoom <= 1) {
-          const rawDx = e.touches[0].clientX - touchStartX
-          if (Math.abs(rawDx) > 5) didDrag.current = true
-          setSwipeDx(applyDragResistance(rawDx))
+        if (touchOrigin.current && e.touches.length === 1 && zoom <= 1) {
+          const t = e.touches[0]
+          recordSample(t.clientX, t.clientY)
+          const rawDx = t.clientX - touchOrigin.current.x
+          const rawDy = t.clientY - touchOrigin.current.y
+          if (!touchOrigin.current.axis && Math.hypot(rawDx, rawDy) > 7) {
+            touchOrigin.current.axis = Math.abs(rawDy) > Math.abs(rawDx) * 1.15 ? 'y' : 'x'
+          }
+          if (Math.abs(rawDx) > 5 || Math.abs(rawDy) > 5) didDrag.current = true
+          if (touchOrigin.current.axis === 'y') {
+            if (dismissAnim && !dismissAnim.closing) {
+              if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
+              setDismissAnim(null)
+            }
+            setSwipeDx(0)
+            setDismissDy(rawDy)
+          } else if (touchOrigin.current.axis === 'x') {
+            setDismissDy(0)
+            setSwipeDx(applyDragResistance(rawDx))
+          }
         }
       }}
       onTouchEnd={(e) => {
@@ -464,7 +622,12 @@ export function Lightbox({
           if (e.touches.length < 2) pinchOrigin.current = null
           return
         }
-        touchPanOrigin.current = null
+        if (touchPanOrigin.current) {
+          touchPanOrigin.current = null
+          const { vx, vy } = getVelocity()
+          startPanCoast(vx, vy)
+          return
+        }
         if (!didDrag.current && e.changedTouches.length === 1 && asset.kind === 'image' && !playLive) {
           const now = Date.now()
           if (now - lastTapRef.current < 280) {
@@ -475,30 +638,53 @@ export function Lightbox({
             } else {
               setZoom(2.5)
             }
+            touchOrigin.current = null
             setTouchStartX(null)
             return
           }
           lastTapRef.current = now
         }
-        if (touchStartX === null || zoom > 1) {
+        if (!touchOrigin.current || zoom > 1) {
+          touchOrigin.current = null
           setTouchStartX(null)
           if (swipeDx !== 0) animateTo(null)
+          if (dismissDy !== 0) finishVerticalDismiss(dismissDy, 0)
           return
         }
-        const rawDx = e.changedTouches[0].clientX - touchStartX
-        const elapsed = Date.now() - touchStartTime.current
+        const origin = touchOrigin.current
+        touchOrigin.current = null
         setTouchStartX(null)
-        finishSwipe(rawDx, elapsed)
+        const t = e.changedTouches[0]
+        const { vx, vy } = getVelocity()
+        if (origin.axis === 'y') {
+          finishVerticalDismiss(t.clientY - origin.y, vy)
+        } else {
+          finishSwipe(t.clientX - origin.x, vx)
+        }
       }}
     >
-      {/* Top Controls (Floating over edge-to-edge stage; fades out when item is clicked) */}
+      {/* Smooth-fading backdrop behind everything so vertical dismiss fades background without fading the media until fly-out */}
       <div
-        className="absolute top-0 inset-x-0 flex items-center justify-between gap-2 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 z-20 transition-opacity duration-200 pointer-events-none"
-        style={{ opacity: uiHidden ? 0 : 1 }}
+        className="fixed inset-0 pointer-events-none"
+        style={{
+          background: 'var(--backdrop)',
+          backdropFilter: 'blur(24px)',
+          opacity: stageBackdropOpacity,
+          transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'none',
+        }}
+      />
+
+      {/* Top Controls (Floating over edge-to-edge stage; fades out when item is clicked or during vertical dismiss) */}
+      <div
+        className="absolute top-0 inset-x-0 flex items-center justify-between gap-2 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 z-20 pointer-events-none"
+        style={{
+          opacity: uiFadeOpacity,
+          transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'opacity 200ms ease',
+        }}
       >
         <div
           className="glass-strong px-3 py-2 flex items-center gap-2.5 min-w-0"
-          style={{ pointerEvents: uiHidden ? 'none' : 'auto' }}
+          style={{ pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto' }}
         >
           <span className="text-xs font-medium truncate max-w-[170px] sm:max-w-xs">{asset.origName}</span>
           <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-secondary)' }}>
@@ -520,7 +706,7 @@ export function Lightbox({
         {/* Desktop full toolbar */}
         <div
           className="hidden sm:flex glass-strong px-3 py-2 items-center gap-3.5"
-          style={{ pointerEvents: uiHidden ? 'none' : 'auto' }}
+          style={{ pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto' }}
         >
           <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
             <Heart
@@ -553,7 +739,7 @@ export function Lightbox({
         {/* Mobile minimal top controls */}
         <div
           className="flex sm:hidden glass-strong px-3 py-2 items-center gap-4 shrink-0"
-          style={{ pointerEvents: uiHidden ? 'none' : 'auto' }}
+          style={{ pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto' }}
         >
           <button
             onClick={() => setShowInfo((v) => !v)}
@@ -591,9 +777,9 @@ export function Lightbox({
         </div>
       )}
 
-      {/* Main Media Stage (edge-to-edge, zero side padding) + Details Drawer */}
+      {/* Main Media Stage (edge-to-edge, zero side padding, sits at z-10 under top/bottom bars) + Details Drawer */}
       <div
-        className="flex-1 flex min-h-0 relative p-0"
+        className="flex-1 flex min-h-0 relative p-0 z-10"
         onClick={(e) => {
           if (e.target === e.currentTarget && zoom <= 1) onClose()
         }}
@@ -626,8 +812,12 @@ export function Lightbox({
                 const cur = flushPendingAnimation()
                 if (cur > 0) animateTo(cur - 1, cur)
               }}
-              className="btn-plain hidden sm:flex absolute left-2 z-10 p-2 transition-opacity duration-200"
-              style={{ opacity: uiHidden ? 0 : 1, pointerEvents: uiHidden ? 'none' : 'auto' }}
+              className="btn-plain hidden sm:flex absolute left-2 z-10 p-2"
+              style={{
+                opacity: uiFadeOpacity,
+                pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto',
+                transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'opacity 200ms ease',
+              }}
             >
               <ChevronLeft className="w-6 h-6" />
             </button>
@@ -636,14 +826,26 @@ export function Lightbox({
           <div
             className="relative w-full h-full"
             style={{
-              transform: flyStyle ? flyStyle.transform : zoom > 1 ? 'none' : `translate3d(${swipeDx}px, 0, 0)`,
-              opacity: flyStyle ? flyStyle.opacity : 1,
+              transform: flyStyle
+                ? flyStyle.transform
+                : zoom > 1
+                  ? 'none'
+                  : dismissDy !== 0 || dismissAnim
+                    ? `translate3d(0, ${dismissDy}px, 0) scale(${dismissScale})`
+                    : `translate3d(${swipeDx}px, 0, 0)`,
+              opacity: flyStyle ? flyStyle.opacity : dismissAnim?.closing ? 0 : 1,
               transition: flyingIn
                 ? 'transform 200ms cubic-bezier(0.2, 0.9, 0.2, 1), opacity 180ms ease-out'
-                : animTarget
-                  ? 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)'
-                  : 'none',
-              willChange: flyingIn || animTarget || swipeDx !== 0 ? 'transform' : undefined,
+                : dismissAnim
+                  ? dismissAnim.closing
+                    ? `transform ${dismissAnim.ms}ms cubic-bezier(0.16, 1, 0.3, 1), opacity ${dismissAnim.ms}ms ease-out`
+                    : `transform ${dismissAnim.ms}ms cubic-bezier(0.22, 1.18, 0.36, 1)`
+                  : animTarget
+                    ? `transform ${animTarget.ms}ms ${
+                        animTarget.nextIndex === null ? 'cubic-bezier(0.22, 1.15, 0.36, 1)' : 'cubic-bezier(0.16, 1, 0.3, 1)'
+                      }`
+                    : 'none',
+              willChange: flyingIn || animTarget || swipeDx !== 0 || dismissDy !== 0 || dismissAnim ? 'transform' : undefined,
             }}
           >
             {([-1, 0, 1] as const).map((offset) => {
@@ -826,8 +1028,12 @@ export function Lightbox({
                 const cur = flushPendingAnimation()
                 if (cur < assets.length - 1) animateTo(cur + 1, cur)
               }}
-              className="btn-plain hidden sm:flex absolute right-2 z-10 p-2 transition-opacity duration-200"
-              style={{ opacity: uiHidden ? 0 : 1, pointerEvents: uiHidden ? 'none' : 'auto' }}
+              className="btn-plain hidden sm:flex absolute right-2 z-10 p-2"
+              style={{
+                opacity: uiFadeOpacity,
+                pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto',
+                transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'opacity 200ms ease',
+              }}
             >
               <ChevronRight className="w-6 h-6" />
             </button>
@@ -987,10 +1193,14 @@ export function Lightbox({
         )}
       </div>
 
-      {/* Mobile Bottom Action Bar (fades out/in with UI toggle) */}
+      {/* Mobile Bottom Action Bar (fades out/in with UI toggle or vertical dismiss) */}
       <div
-        className="flex sm:hidden glass-strong absolute bottom-0 inset-x-0 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] items-center justify-around z-20 transition-opacity duration-200"
-        style={{ opacity: uiHidden ? 0 : 1, pointerEvents: uiHidden ? 'none' : 'auto' }}
+        className="flex sm:hidden glass-strong absolute bottom-0 inset-x-0 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] items-center justify-around z-20"
+        style={{
+          opacity: uiFadeOpacity,
+          pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto',
+          transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'opacity 200ms ease',
+        }}
       >
         <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
           <Heart className="w-5 h-5" fill={asset.isFavorite ? '#fb7185' : 'none'} color={asset.isFavorite ? '#fb7185' : 'currentColor'} />
