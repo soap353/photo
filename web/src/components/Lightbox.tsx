@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronLeft,
@@ -66,6 +66,7 @@ export function Lightbox({
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const zoomRef = useRef(1)
   const panRef = useRef({ x: 0, y: 0 })
+  const activeMediaRef = useRef<HTMLDivElement | null>(null)
   const activeImgRef = useRef<HTMLImageElement | null>(null)
   const [swipeDx, setSwipeDx] = useState(0)
   const [dismissDy, setDismissDy] = useState(0)
@@ -119,9 +120,10 @@ export function Lightbox({
     }
   }, [])
 
-  // Preload next/previous 2 images asynchronously so swiping is instant
+  // Preload next/previous 2 images only after the current image finishes loading so remote bandwidth isn't starved
   useEffect(() => {
-    const offsets = [1, 2, -1, -2]
+    if (asset?.kind === 'image' && !imgLoaded && !imgFallback) return
+    const offsets = [1, -1, 2, -2]
     const imgs: HTMLImageElement[] = []
     for (const off of offsets) {
       const a = assets[index + off]
@@ -135,7 +137,7 @@ export function Lightbox({
     return () => {
       imgs.length = 0
     }
-  }, [index, assets])
+  }, [index, assets, imgLoaded, imgFallback, asset?.kind])
   const animTimer = useRef<number | null>(null)
   const wheelSwipeLock = useRef(0)
 
@@ -171,7 +173,7 @@ export function Lightbox({
   function applyImgTransform(z: number, x: number, y: number, animate = false) {
     zoomRef.current = z
     panRef.current = { x, y }
-    const el = activeImgRef.current
+    const el = activeMediaRef.current
     if (el) {
       el.style.transition = animate ? 'transform 140ms ease-out' : 'none'
       el.style.transform = z > 1 ? `translate3d(${x}px, ${y}px, 0) scale(${z})` : 'none'
@@ -312,6 +314,13 @@ export function Lightbox({
     setZoom(1)
     setPan({ x: 0, y: 0 })
     setShowAllMeta(false)
+  }, [index])
+
+  useLayoutEffect(() => {
+    const im = activeImgRef.current
+    if (im && im.complete && im.naturalWidth > 0) {
+      setImgLoaded(true)
+    }
   }, [index])
 
   useEffect(() => {
@@ -1049,38 +1058,49 @@ export function Lightbox({
                     </div>
                   ) : (
                     <div
+                      ref={isCurrent ? activeMediaRef : undefined}
                       className="relative w-full h-full flex items-center justify-center"
+                      style={
+                        isCurrent
+                          ? {
+                              transform: zoom > 1 ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` : 'none',
+                              cursor: zoom > 1 ? 'grab' : 'pointer',
+                              transition:
+                                dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
+                                  ? 'none'
+                                  : 'transform 140ms ease-out',
+                            }
+                          : { cursor: 'pointer' }
+                      }
                       onClick={(e) => {
                         if (isCurrent && e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
                       }}
                     >
-                      {isCurrent && !imgLoaded && !imgFallback && currentThumbUrl && (
+                      {isCurrent && !imgFallback && currentThumbUrl && (
                         <img
                           src={currentThumbUrl}
                           alt={slideAsset.origName}
                           draggable={false}
                           className="absolute inset-0 w-full h-full object-contain select-none pointer-events-none"
+                          style={{ display: imgLoaded ? 'none' : undefined }}
                         />
                       )}
                       <img
                         ref={isCurrent ? activeImgRef : undefined}
                         key={isCurrent ? `${slideAsset.id}-${imgFallback ? 'fb' : 'raw'}` : slideAsset.id}
                         src={
-                          isCurrent && imgFallback
-                            ? currentThumbUrl || `/api/assets/${slideAsset.id}/thumb?size=md`
-                            : `/api/assets/${slideAsset.id}/file`
+                          isCurrent
+                            ? imgFallback
+                              ? currentThumbUrl || `/api/assets/${slideAsset.id}/thumb?size=md`
+                              : `/api/assets/${slideAsset.id}/file`
+                            : `/api/assets/${slideAsset.id}/thumb?size=md`
                         }
                         alt={slideAsset.origName}
                         draggable={false}
-                        decoding="async"
-                        onLoad={(e) => {
-                          if (!isCurrent) return
-                          const im = e.currentTarget
-                          if (typeof im.decode === 'function') {
-                            im.decode().then(() => setImgLoaded(true)).catch(() => setImgLoaded(true))
-                          } else {
-                            setImgLoaded(true)
-                          }
+                        decoding={isCurrent ? 'sync' : 'async'}
+                        fetchPriority={isCurrent ? 'high' : 'low'}
+                        onLoad={() => {
+                          if (isCurrent) setImgLoaded(true)
                         }}
                         onClick={(e) => {
                           if (didDrag.current) return
@@ -1101,15 +1121,9 @@ export function Lightbox({
                         style={
                           isCurrent
                             ? {
-                                transform: zoom > 1 ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` : 'none',
-                                cursor: zoom > 1 ? 'grab' : 'pointer',
-                                opacity: imgLoaded || imgFallback || !currentThumbUrl ? 1 : 0,
-                                transition:
-                                  dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
-                                    ? 'none'
-                                    : 'transform 140ms ease-out',
+                                opacity: imgLoaded || imgFallback ? 1 : 0,
                               }
-                            : { cursor: 'pointer' }
+                            : undefined
                         }
                       />
                       {isCurrent && slideAsset.liveVideoId && (
