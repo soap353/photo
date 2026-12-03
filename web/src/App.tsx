@@ -536,9 +536,12 @@ function LumaApp() {
         }}
       />
 
-      {/* Top Translucent Header — Simple & Clean */}
-      <header className="sticky top-0 z-30 sm:px-6 sm:pt-3 sm:pb-2">
-        <div className="max-w-7xl mx-auto glass px-4 py-2.5 flex items-center justify-between gap-3">
+      {/* Top Header with Bottom Divider Line */}
+      <header
+        className="sticky top-0 z-30 border-b"
+        style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => navigate('photos')} />
             <span className="font-semibold tracking-tight text-sm cursor-pointer" onClick={() => navigate('photos')}>Luma</span>
@@ -599,10 +602,13 @@ function LumaApp() {
       <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-6 pt-3 pb-20 sm:pb-12">
         {tab === 'photos' && (
           <div className="space-y-2.5">
-            {/* Simple 2-row Mobile / 1-row Desktop Toolbar */}
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-1 sm:px-0 py-1">
+            {/* Simple 2-row Mobile / 1-row Desktop Toolbar with Bottom Divider Line */}
+            <div
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-1 sm:px-0 pb-2.5 pt-1 border-b"
+              style={{ borderColor: 'var(--line-color)' }}
+            >
               {/* Row 1 on mobile: Full-width Search */}
-              <div className="glass px-3 py-2 sm:py-1.5 flex items-center gap-2 w-full sm:w-72">
+              <div className="px-1 py-1.5 flex items-center gap-2 w-full sm:w-72">
                 <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
                 <input
                   value={search}
