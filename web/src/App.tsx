@@ -29,7 +29,6 @@ import { SettingsPage } from './components/SettingsModal'
 import { PublicShareView } from './components/PublicShareView'
 import { MediaTile } from './components/MediaTile'
 import { NavSection, Sidebar } from './components/Sidebar'
-import { YearScrubber } from './components/YearScrubber'
 
 type Tab = 'photos' | 'albums' | 'files' | 'settings'
 
@@ -599,14 +598,6 @@ function LumaApp() {
     }
   }
 
-  function jumpToAssetIndex(idx: number) {
-    if (!gridRef.current) return
-    const tileEl = gridRef.current.children[idx] as HTMLElement | undefined
-    if (tileEl) {
-      tileEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
-  }
-
   return (
     <div className="min-h-screen flex flex-col">
       <input
@@ -797,7 +788,7 @@ function LumaApp() {
         </div>
       </header>
 
-      {/* Body: Collapsible Left Sidebar + Main Content + Right Year Scrubber */}
+      {/* Body: Collapsible Left Sidebar + Main Content */}
       <div className="flex-1 flex min-h-0">
         <Sidebar
           active={activeNavSection}
@@ -967,9 +958,6 @@ function LumaApp() {
                   </div>
                 )}
               </div>
-
-              {/* Right-Edge Year Scrubber */}
-              <YearScrubber assets={mediaAssets} onJumpToIndex={jumpToAssetIndex} />
             </div>
           )}
 
