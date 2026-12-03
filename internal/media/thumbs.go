@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -506,18 +507,58 @@ func ComputeRGBSignature(imgPath string) ([]uint8, bool) {
 	return sig, true
 }
 
-// RGBSignatureMAD returns the Mean Absolute Difference (0..255) between two 768-byte RGB signatures.
-func RGBSignatureMAD(a, b []uint8) float64 {
+// CompareRGBSignatures compares two 768-byte (16x16x3) RGB signatures and returns:
+// - mad: mean absolute channel difference (0..255)
+// - outlierCells: number of 16x16 cells (out of 256) with average RGB diff > 20
+// - ncc: zero-mean Pearson correlation (-1..1; returns 1.0 when both images are near-flat)
+func CompareRGBSignatures(a, b []uint8) (mad float64, outlierCells int, ncc float64) {
 	if len(a) != 768 || len(b) != 768 {
-		return 255
+		return 255, 256, 0
 	}
-	var sum int
+	var sumDiff int
+	var sumA, sumB float64
 	for i := 0; i < 768; i++ {
-		d := int(a[i]) - int(b[i])
+		va, vb := int(a[i]), int(b[i])
+		d := va - vb
 		if d < 0 {
 			d = -d
 		}
-		sum += d
+		sumDiff += d
+		sumA += float64(va)
+		sumB += float64(vb)
 	}
-	return float64(sum) / 768.0
+	for c := 0; c < 768; c += 3 {
+		d0 := int(a[c]) - int(b[c])
+		if d0 < 0 {
+			d0 = -d0
+		}
+		d1 := int(a[c+1]) - int(b[c+1])
+		if d1 < 0 {
+			d1 = -d1
+		}
+		d2 := int(a[c+2]) - int(b[c+2])
+		if d2 < 0 {
+			d2 = -d2
+		}
+		if (d0+d1+d2)/3 > 20 {
+			outlierCells++
+		}
+	}
+	meanA := sumA / 768.0
+	meanB := sumB / 768.0
+	var num, denA, denB float64
+	for i := 0; i < 768; i++ {
+		da := float64(a[i]) - meanA
+		db := float64(b[i]) - meanB
+		num += da * db
+		denA += da * da
+		denB += db * db
+	}
+	if denA < 16*768 || denB < 16*768 {
+		// Near-solid images: fall back to MAD check
+		ncc = 1.0
+	} else {
+		ncc = num / math.Sqrt(denA*denB)
+	}
+	return float64(sumDiff) / 768.0, outlierCells, ncc
 }

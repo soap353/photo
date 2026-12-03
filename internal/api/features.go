@@ -443,7 +443,9 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 
-	// 1. Visual similarity clustering: dHash pre-filter (<= 4 bits) + 16x16 RGB MAD (<= 14.0), no transitive chaining
+	// 1. Strict visual duplicate detection:
+	//    dHash <= 2 bits, aspect ratio diff <= 0.06, 16x16 RGB MAD <= 7.0,
+	//    <= 4 outlier cells (>20/255 diff) out of 256, and Pearson NCC >= 0.990.
 	var hashedIdx []int
 	for i, it := range items {
 		if it.hasHash && (it.kind == "image" || it.kind == "video") {
@@ -466,30 +468,31 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			ib := items[idxB]
-			if ia.kind != ib.kind || !compatibleAR(ia, ib, 0.12) {
+			if ia.kind != ib.kind || !compatibleAR(ia, ib, 0.06) {
 				continue
 			}
 			dist := bits.OnesCount64(ia.hash ^ ib.hash)
-			if dist > 4 {
+			if dist > 2 {
 				continue
 			}
 			sigA, okA := getSig(idxA)
 			sigB, okB := getSig(idxB)
-			var mad float64
-			if okA && okB {
-				mad = media.RGBSignatureMAD(sigA, sigB)
-				if mad > 14.0 {
+			if !okA || !okB {
+				if dist > 0 {
 					continue
 				}
-			} else if dist > 2 {
-				continue
+			} else {
+				mad, outliers, ncc := media.CompareRGBSignatures(sigA, sigB)
+				if mad > 7.0 || outliers > 4 || ncc < 0.990 {
+					continue
+				}
+				if mad > maxMAD {
+					maxMAD = mad
+				}
 			}
 			cluster = append(cluster, idxB)
 			if dist > maxDist {
 				maxDist = dist
-			}
-			if mad > maxMAD {
-				maxMAD = mad
 			}
 		}
 
@@ -497,72 +500,47 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 			for _, idx := range cluster {
 				grouped[idx] = true
 			}
-			reason := "Near-identical copy"
-			if maxDist <= 1 && maxMAD <= 8.0 {
+			reason := "Re-encoded / resized duplicate"
+			if maxDist == 0 && maxMAD <= 3.0 {
 				reason = "Visually identical"
 			}
 			rawGroups = append(rawGroups, rawGroup{reason: reason, indices: cluster})
 		}
 	}
 
-	// Filter helper for metadata-based groups: never pair two hashed media items that are visually unrelated
-	visuallyCompatibleOrUnchecked := func(idxs []int) []int {
-		if len(idxs) < 2 {
-			return nil
-		}
-		ref := items[idxs[0]]
-		var matched []int
-		matched = append(matched, idxs[0])
-		for _, idx := range idxs[1:] {
-			cur := items[idx]
-			if ref.hasHash && cur.hasHash {
-				if !compatibleAR(ref, cur, 0.25) || bits.OnesCount64(ref.hash^cur.hash) > 8 {
-					continue
-				}
-			}
-			matched = append(matched, idx)
-		}
-		if len(matched) < 2 {
-			return nil
-		}
-		return matched
-	}
-
-	// 2. Identical non-trivial file size (> 10 KB) among remaining items
+	// 2. Identical non-trivial file size (> 10 KB) — only for non-media files or assets without visual hashes
 	bySize := make(map[int64][]int)
 	for i, it := range items {
-		if !grouped[i] && it.size > 10240 {
+		if !grouped[i] && !it.hasHash && it.size > 10240 {
 			bySize[it.size] = append(bySize[it.size], i)
 		}
 	}
 	for _, idxs := range bySize {
-		matched := visuallyCompatibleOrUnchecked(idxs)
-		if len(matched) < 2 {
+		if len(idxs) < 2 {
 			continue
 		}
-		for _, idx := range matched {
+		for _, idx := range idxs {
 			grouped[idx] = true
 		}
-		rawGroups = append(rawGroups, rawGroup{reason: "Same file size", indices: matched})
+		rawGroups = append(rawGroups, rawGroup{reason: "Same file size", indices: idxs})
 	}
 
-	// 3. Identical filename (case-insensitive) among remaining items
+	// 3. Identical filename (case-insensitive) — only for non-media files or assets without visual hashes
 	byName := make(map[string][]int)
 	for i, it := range items {
-		if !grouped[i] && it.origName != "" {
+		if !grouped[i] && !it.hasHash && it.origName != "" {
 			key := strings.ToLower(it.origName)
 			byName[key] = append(byName[key], i)
 		}
 	}
 	for _, idxs := range byName {
-		matched := visuallyCompatibleOrUnchecked(idxs)
-		if len(matched) < 2 {
+		if len(idxs) < 2 {
 			continue
 		}
-		for _, idx := range matched {
+		for _, idx := range idxs {
 			grouped[idx] = true
 		}
-		rawGroups = append(rawGroups, rawGroup{reason: "Same filename", indices: matched})
+		rawGroups = append(rawGroups, rawGroup{reason: "Same filename", indices: idxs})
 	}
 
 	// Sort each group so highest-resolution / largest copy is first ("Best"), compute wasted space
