@@ -15,7 +15,7 @@ interface Props {
 export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefresh, onOpenAsset, onUploadToAlbum, onToast }: Props) {
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
+  const [usePassword, setUsePassword] = useState(false)
   const [password, setPassword] = useState('')
   const [hideFromTimeline, setHideFromTimeline] = useState(true)
 
@@ -78,20 +78,21 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault()
     if (!name.trim()) return
+    const pw = usePassword ? password : ''
+    if (usePassword && !pw) return
     try {
       await api.createAlbum({
         name: name.trim(),
-        description: description.trim(),
-        password: password || undefined,
-        hideFromTimeline: password ? hideFromTimeline : false,
+        password: pw || undefined,
+        hideFromTimeline: pw ? hideFromTimeline : false,
       })
       setShowCreate(false)
       setName('')
-      setDescription('')
+      setUsePassword(false)
       setPassword('')
       setHideFromTimeline(true)
       onRefresh()
-      onToast(password ? 'Password-locked album created' : 'Album created')
+      onToast(pw ? 'Password-locked album created' : 'Album created')
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Create failed')
     }
@@ -260,10 +261,19 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
       {/* Create Album Modal */}
       {showCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(18px)' }}>
-          <form onSubmit={handleCreate} className="glass-strong rounded-3xl p-6 w-full max-w-sm space-y-4">
+          <form onSubmit={handleCreate} autoComplete="off" className="glass-strong rounded-3xl p-6 w-full max-w-sm space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">Create Album</h3>
-              <button type="button" onClick={() => setShowCreate(false)} className="btn-plain p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreate(false)
+                  setName('')
+                  setUsePassword(false)
+                  setPassword('')
+                }}
+                className="btn-plain p-1"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -272,40 +282,59 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
               <input
                 required
                 autoFocus
+                name="album_title"
+                autoComplete="off"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Album name (e.g. Summer Trip, Private Vault)"
+                placeholder="Album name"
                 className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
               />
-              <input
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Description (optional)"
-                className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
-              />
-              <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--glass-border)' }}>
-                <div className="flex items-center gap-1.5 text-xs font-medium">
-                  <Lock className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                  <span>Password Lock (Optional)</span>
-                </div>
+
+              <label className="flex items-center gap-2 text-xs cursor-pointer select-none pt-1">
                 <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Leave blank for unlocked album"
-                  className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
+                  type="checkbox"
+                  checked={usePassword}
+                  onChange={(e) => {
+                    const checked = e.target.checked
+                    setUsePassword(checked)
+                    if (!checked) setPassword('')
+                  }}
                 />
-                {password && (
+                <Lock className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                <span>Password secured</span>
+              </label>
+
+              {usePassword && (
+                <div className="space-y-2.5 pt-1">
+                  <input
+                    required
+                    type="password"
+                    name="album_secret"
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter album password"
+                    className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
+                  />
                   <label className="flex items-center gap-2 text-xs cursor-pointer select-none" style={{ color: 'var(--text-secondary)' }}>
                     <input type="checkbox" checked={hideFromTimeline} onChange={(e) => setHideFromTimeline(e.target.checked)} />
                     Hide items from main Photos gallery while locked
                   </label>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-4 pt-1 text-xs">
-              <button type="button" onClick={() => setShowCreate(false)} className="btn-plain py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreate(false)
+                  setName('')
+                  setUsePassword(false)
+                  setPassword('')
+                }}
+                className="btn-plain py-1"
+              >
                 Cancel
               </button>
               <button type="submit" className="btn-plain btn-accent py-1">
