@@ -387,8 +387,22 @@ function LumaApp() {
   // Global window-level drag-and-drop anywhere in the app (zero child-hover flicker)
   useEffect(() => {
     if (!status?.authenticated) return
-    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types || []).includes('Files')
+    let internalDrag = false
+    const hasFiles = (e: DragEvent) => !internalDrag && Array.from(e.dataTransfer?.types || []).includes('Files')
 
+    const onDragStart = () => {
+      internalDrag = true
+      dragDepth.current = 0
+      setDragging(false)
+    }
+    const onDragEnd = () => {
+      internalDrag = false
+      dragDepth.current = 0
+      setDragging(false)
+    }
+    const onMouseDown = () => {
+      internalDrag = false
+    }
     const onDragEnter = (e: DragEvent) => {
       if (!hasFiles(e)) return
       e.preventDefault()
@@ -407,6 +421,12 @@ function LumaApp() {
       if (dragDepth.current === 0) setDragging(false)
     }
     const onDrop = (e: DragEvent) => {
+      if (internalDrag) {
+        internalDrag = false
+        dragDepth.current = 0
+        setDragging(false)
+        return
+      }
       if (!hasFiles(e)) return
       e.preventDefault()
       dragDepth.current = 0
@@ -416,11 +436,17 @@ function LumaApp() {
       }
     }
 
+    window.addEventListener('dragstart', onDragStart)
+    window.addEventListener('dragend', onDragEnd)
+    window.addEventListener('mousedown', onMouseDown)
     window.addEventListener('dragenter', onDragEnter)
     window.addEventListener('dragover', onDragOver)
     window.addEventListener('dragleave', onDragLeave)
     window.addEventListener('drop', onDrop)
     return () => {
+      window.removeEventListener('dragstart', onDragStart)
+      window.removeEventListener('dragend', onDragEnd)
+      window.removeEventListener('mousedown', onMouseDown)
       window.removeEventListener('dragenter', onDragEnter)
       window.removeEventListener('dragover', onDragOver)
       window.removeEventListener('dragleave', onDragLeave)
