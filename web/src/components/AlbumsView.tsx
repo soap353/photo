@@ -11,6 +11,8 @@ import {
   Plus,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 import { Album, api, Asset, formatDuration } from '../api'
 
@@ -20,6 +22,11 @@ interface Props {
   onClearInitialAlbum?: () => void
   onActiveAlbumChange?: (albumId: string | null) => void
   refreshKey?: number
+  filterParams?: { kind?: string; favorite?: boolean; q?: string; tag?: string; sort?: string }
+  rowHeight?: number
+  minRowH?: number
+  maxRowH?: number
+  onRowHeightChange?: (h: number) => void
   onRefresh: () => void
   onOpenAsset: (assets: Asset[], index: number) => void
   onToast: (msg: string) => void
@@ -31,6 +38,11 @@ export function AlbumsView({
   onClearInitialAlbum,
   onActiveAlbumChange,
   refreshKey = 0,
+  filterParams,
+  rowHeight = 170,
+  minRowH = 48,
+  maxRowH = 360,
+  onRowHeightChange,
   onRefresh,
   onOpenAsset,
   onToast,
@@ -68,17 +80,17 @@ export function AlbumsView({
     }
   }, [onActiveAlbumChange])
 
-  // Refresh open album contents when global upload completes
+  // Refresh open album contents when filters, sort, or global upload change
   useEffect(() => {
-    if (!activeAlbum || refreshKey === 0) return
+    if (!activeAlbum) return
     void api
-      .getAlbumAssets(activeAlbum.id)
+      .getAlbumAssets(activeAlbum.id, filterParams)
       .then((res) => {
         setActiveAlbum(res.album)
         setAlbumAssets(res.assets)
       })
       .catch(() => {})
-  }, [refreshKey])
+  }, [refreshKey, filterParams?.kind, filterParams?.favorite, filterParams?.q, filterParams?.tag, filterParams?.sort])
 
   useEffect(() => {
     if (!initialAlbumId) return
@@ -273,6 +285,28 @@ export function AlbumsView({
           </div>
         </div>
 
+        {/* Mobile Zoom Bar for Album View */}
+        {onRowHeightChange && (
+          <div className="flex sm:hidden items-center justify-end gap-1.5 pb-1.5 border-b text-xs" style={{ borderColor: 'var(--line-color)', color: 'var(--text-secondary)' }}>
+            <button onClick={() => onRowHeightChange(Math.max(minRowH, rowHeight - 20))} className="btn-plain p-1" aria-label="Zoom out">
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="range"
+              aria-label="Album zoom"
+              min={minRowH}
+              max={maxRowH}
+              step={5}
+              value={rowHeight}
+              onChange={(e) => onRowHeightChange(Number(e.target.value))}
+              className="w-24 accent-[var(--accent)]"
+            />
+            <button onClick={() => onRowHeightChange(Math.min(maxRowH, rowHeight + 20))} className="btn-plain p-1" aria-label="Zoom in">
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {albumAssets.length === 0 ? (
           <div className="glass rounded-3xl p-12 text-center space-y-2">
             <FolderOpen className="w-8 h-8 mx-auto opacity-50" />
@@ -282,7 +316,7 @@ export function AlbumsView({
             </p>
           </div>
         ) : (
-          <div className="justified-grid" style={{ ['--row-h' as string]: '170px' }}>
+          <div className="justified-grid" style={{ ['--row-h' as string]: `${rowHeight}px` }}>
             {albumAssets.map((a, idx) => {
               const ar = a.width > 0 && a.height > 0 ? Math.min(2.6, Math.max(0.45, a.width / a.height)) : 1.333
               const selected = selectedIds.has(a.id)

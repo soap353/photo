@@ -250,7 +250,19 @@ export const api = {
   unlockAlbum: (id: string, password: string) =>
     req<{ unlocked: boolean }>(`/api/albums/${id}/unlock`, { method: 'POST', body: JSON.stringify({ password }) }),
   lockAlbum: (id: string) => req<{ locked: boolean }>(`/api/albums/${id}/lock`, { method: 'POST' }),
-  getAlbumAssets: (id: string) => req<{ album: Album; assets: Asset[] }>(`/api/albums/${id}/assets`),
+  getAlbumAssets: (
+    id: string,
+    params?: { kind?: string; favorite?: boolean; q?: string; tag?: string; sort?: string }
+  ) => {
+    const sp = new URLSearchParams()
+    if (params?.kind && params.kind !== 'all' && params.kind !== 'favorites') sp.set('kind', params.kind)
+    if (params?.favorite) sp.set('favorite', '1')
+    if (params?.q) sp.set('q', params.q)
+    if (params?.tag) sp.set('tag', params.tag)
+    if (params?.sort) sp.set('sort', params.sort)
+    const qs = sp.toString()
+    return req<{ album: Album; assets: Asset[] }>(`/api/albums/${id}/assets${qs ? `?${qs}` : ''}`)
+  },
   addAlbumAssets: (id: string, assetIds: string[]) =>
     req<{ ok: boolean }>(`/api/albums/${id}/assets`, { method: 'POST', body: JSON.stringify({ assetIds }) }),
   removeAlbumAsset: (id: string, assetId: string) =>

@@ -265,6 +265,27 @@ type AssetDTO struct {
 
 const assetColsA = `a.id, a.sha256, a.kind, a.orig_name, a.mime, a.size_bytes, a.storage_path, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')`
 
+func orderByForSort(sort string) string {
+	switch sort {
+	case "taken_asc":
+		return "a.taken_at ASC, a.created_at ASC"
+	case "added_desc":
+		return "a.created_at DESC, a.taken_at DESC"
+	case "added_asc":
+		return "a.created_at ASC, a.taken_at ASC"
+	case "name_asc":
+		return "LOWER(a.orig_name) ASC"
+	case "name_desc":
+		return "LOWER(a.orig_name) DESC"
+	case "size_desc":
+		return "a.size_bytes DESC"
+	case "size_asc":
+		return "a.size_bytes ASC"
+	default:
+		return "a.taken_at DESC, a.created_at DESC"
+	}
+}
+
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	kind := q.Get("kind")
@@ -317,29 +338,11 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		WHERE aa.asset_id = a.id AND al.password_hash != ''
 	)`)
 
-	orderBy := "a.taken_at DESC, a.created_at DESC"
-	switch q.Get("sort") {
-	case "taken_asc":
-		orderBy = "a.taken_at ASC, a.created_at ASC"
-	case "added_desc":
-		orderBy = "a.created_at DESC, a.taken_at DESC"
-	case "added_asc":
-		orderBy = "a.created_at ASC, a.taken_at ASC"
-	case "name_asc":
-		orderBy = "LOWER(a.orig_name) ASC"
-	case "name_desc":
-		orderBy = "LOWER(a.orig_name) DESC"
-	case "size_desc":
-		orderBy = "a.size_bytes DESC"
-	case "size_asc":
-		orderBy = "a.size_bytes ASC"
-	}
-
 	sqlQuery := `SELECT ` + assetColsA + ` FROM assets a`
 	if len(where) > 0 {
 		sqlQuery += " WHERE " + strings.Join(where, " AND ")
 	}
-	sqlQuery += " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
+	sqlQuery += " ORDER BY " + orderByForSort(q.Get("sort")) + " LIMIT ? OFFSET ?"
 	// Fetch limit+1 rows to determine hasMore without an extra COUNT(*) query
 	args = append(args, limit+1, offset)
 
@@ -917,12 +920,37 @@ func (s *Server) handleAlbumAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "album_locked")
 		return
 	}
+	q := r.URL.Query()
+	where := []string{"aa.album_id = ?", "a.deleted_at IS NULL"}
+	args := []any{id}
+	switch q.Get("kind") {
+	case "image", "video", "file":
+		where = append(where, "a.kind = ?")
+		args = append(args, q.Get("kind"))
+	}
+	if q.Get("favorite") == "1" {
+		where = append(where, "a.is_favorite = 1")
+	}
+	if tag := strings.TrimSpace(q.Get("tag")); tag != "" {
+		where = append(where, `EXISTS (SELECT 1 FROM asset_tags at JOIN tags t ON t.id = at.tag_id WHERE at.asset_id = a.id AND LOWER(t.name) = LOWER(?))`)
+		args = append(args, tag)
+	}
+	if search := strings.TrimSpace(q.Get("q")); search != "" {
+		like := "%" + strings.ToLower(search) + "%"
+		where = append(where, `(
+			LOWER(a.orig_name) LIKE ? OR
+			LOWER(a.camera_model) LIKE ? OR
+			strftime('%m/%d/%Y', a.taken_at) LIKE ? OR
+			EXISTS (SELECT 1 FROM asset_tags at JOIN tags t ON t.id = at.tag_id WHERE at.asset_id = a.id AND LOWER(t.name) LIKE ?)
+		)`)
+		args = append(args, like, like, like, like)
+	}
 	assets, err := s.queryAssets(`
 		SELECT `+assetColsA+`
 		FROM assets a
 		JOIN album_assets aa ON aa.asset_id = a.id
-		WHERE aa.album_id = ? AND a.deleted_at IS NULL
-		ORDER BY a.taken_at DESC`, id)
+		WHERE `+strings.Join(where, " AND ")+`
+		ORDER BY `+orderByForSort(q.Get("sort")), args...)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

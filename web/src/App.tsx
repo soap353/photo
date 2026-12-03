@@ -54,15 +54,28 @@ type SortOption =
   | 'size_desc'
   | 'size_asc'
 
-const SORT_LABELS: Record<SortOption, string> = {
-  taken_desc: 'Date Created (Newest)',
-  taken_asc: 'Date Created (Oldest)',
-  added_desc: 'Date Added (Newest)',
-  added_asc: 'Date Added (Oldest)',
-  name_asc: 'Name (A–Z)',
-  name_desc: 'Name (Z–A)',
-  size_desc: 'Size (Largest)',
-  size_asc: 'Size (Smallest)',
+const SORT_FIELDS: { key: 'taken' | 'added' | 'name' | 'size'; label: string; defaultDir: 'asc' | 'desc' }[] = [
+  { key: 'taken', label: 'Date Created', defaultDir: 'desc' },
+  { key: 'added', label: 'Date Added', defaultDir: 'desc' },
+  { key: 'name', label: 'Filename', defaultDir: 'asc' },
+  { key: 'size', label: 'File Size', defaultDir: 'desc' },
+]
+
+function loadSavedFilters(scopeKey: string): { mediaFilter: MediaFilter; sortBy: SortOption; activeTag: string } {
+  try {
+    const raw = localStorage.getItem(`luma-filter:${scopeKey}`)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      return {
+        mediaFilter: parsed.mediaFilter || 'media',
+        sortBy: parsed.sortBy || 'taken_desc',
+        activeTag: parsed.activeTag || '',
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { mediaFilter: 'media', sortBy: 'taken_desc', activeTag: '' }
 }
 
 export default function App() {
@@ -105,11 +118,12 @@ function LumaApp() {
     return window.innerWidth < 640 ? 125 : 185
   })
 
-  const [mediaFilter, setMediaFilter] = useState<MediaFilter>('media')
-  const [sortBy, setSortBy] = useState<SortOption>('taken_desc')
+  const initialMainFilters = loadSavedFilters('main')
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>(initialMainFilters.mediaFilter)
+  const [sortBy, setSortBy] = useState<SortOption>(initialMainFilters.sortBy)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [activeTag, setActiveTag] = useState('')
+  const [activeTag, setActiveTag] = useState(initialMainFilters.activeTag)
   const [showFilterMenu, setShowFilterMenu] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('luma-sidebar-collapsed') === '1')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -166,6 +180,23 @@ function LumaApp() {
     window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(''), 3200)
   }, [])
+
+  // Persist filters per-album and for main gallery
+  const filterScope = tab === 'albums' && activeAlbumId ? `album:${activeAlbumId}` : 'main'
+  useEffect(() => {
+    const saved = loadSavedFilters(filterScope)
+    setMediaFilter(saved.mediaFilter)
+    setSortBy(saved.sortBy)
+    setActiveTag(saved.activeTag)
+  }, [filterScope])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`luma-filter:${filterScope}`, JSON.stringify({ mediaFilter, sortBy, activeTag }))
+    } catch {
+      // ignore
+    }
+  }, [filterScope, mediaFilter, sortBy, activeTag])
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 640)
@@ -240,7 +271,7 @@ function LumaApp() {
     setSettings(cfg)
     if (!defaultsApplied.current) {
       defaultsApplied.current = true
-      if (cfg.defaultSort && cfg.defaultSort in SORT_LABELS) {
+      if (cfg.defaultSort && ['taken_desc', 'taken_asc', 'added_desc', 'added_asc', 'name_asc', 'name_desc', 'size_desc', 'size_asc'].includes(cfg.defaultSort) && !localStorage.getItem('luma-filter:main')) {
         setSortBy(cfg.defaultSort as SortOption)
       }
     }
@@ -673,7 +704,7 @@ function LumaApp() {
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value)
-                  if (tab !== 'photos') navigate('photos')
+                  if (tab !== 'photos' && !(tab === 'albums' && activeAlbumId)) navigate('photos')
                 }}
                 placeholder="Search photos, MM/DD/YYYY, camera, tags..."
                 className="bg-transparent outline-none text-xs w-full"
@@ -694,18 +725,23 @@ function LumaApp() {
                       Sort By
                     </div>
                     <div className="flex flex-col items-start gap-1">
-                      {(Object.keys(SORT_LABELS) as SortOption[]).map((opt) => (
-                        <button
-                          key={opt}
-                          onClick={() => {
-                            setSortBy(opt)
-                            setShowFilterMenu(false)
-                          }}
-                          className={`btn-plain py-1 text-left w-full ${sortBy === opt ? 'btn-accent' : ''}`}
-                        >
-                          {SORT_LABELS[opt]}
-                        </button>
-                      ))}
+                      {SORT_FIELDS.map(({ key, label, defaultDir }) => {
+                        const [curKey, curDir] = sortBy.split('_') as [string, 'asc' | 'desc']
+                        const isActive = curKey === key
+                        return (
+                          <button
+                            key={key}
+                            onClick={() => {
+                              const nextDir = isActive ? (curDir === 'asc' ? 'desc' : 'asc') : defaultDir
+                              setSortBy(`${key}_${nextDir}` as SortOption)
+                            }}
+                            className={`btn-plain py-1 text-left w-full flex items-center justify-between ${isActive ? 'btn-accent' : ''}`}
+                          >
+                            <span>{label}</span>
+                            {isActive && <span className="font-mono text-[11px]">{curDir === 'asc' ? '↑ Asc' : '↓ Desc'}</span>}
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
 
@@ -906,7 +942,13 @@ function LumaApp() {
                 {/* Active Filter/Sort Summary */}
                 {(mediaFilter !== 'media' || activeTag || sortBy !== 'taken_desc') && (
                   <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    <span>{SORT_LABELS[sortBy]}</span>
+                    <span>
+                      {(() => {
+                        const [k, d] = sortBy.split('_')
+                        const f = SORT_FIELDS.find((x) => x.key === k)
+                        return `${f?.label || 'Date Created'} (${d === 'asc' ? '↑ Asc' : '↓ Desc'})`
+                      })()}
+                    </span>
                     {mediaFilter !== 'media' && <span>· {mediaFilter}</span>}
                     {activeTag && <span>· #{activeTag}</span>}
                     <button
@@ -1013,6 +1055,17 @@ function LumaApp() {
               onClearInitialAlbum={() => setPendingAlbumId(null)}
               onActiveAlbumChange={setActiveAlbumId}
               refreshKey={albumRefreshKey}
+              filterParams={{
+                kind: mediaFilter === 'favorites' ? 'media' : mediaFilter,
+                favorite: mediaFilter === 'favorites',
+                q: debouncedSearch,
+                tag: activeTag,
+                sort: sortBy,
+              }}
+              rowHeight={clampedRowH}
+              minRowH={minRowH}
+              maxRowH={maxRowH}
+              onRowHeightChange={setRowHeight}
               onRefresh={loadLibrary}
               onOpenAsset={(assets, index) => setLightbox({ assets, index })}
               onToast={showToast}
