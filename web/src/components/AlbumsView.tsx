@@ -15,6 +15,7 @@ import {
 import { Album, api, Asset, formatDuration } from '../api'
 import { OriginRect } from './Lightbox'
 import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
+import { usePinchGalleryZoom } from '../hooks/usePinchGalleryZoom'
 
 interface Props {
   albums: Album[]
@@ -65,8 +66,6 @@ export function AlbumsView({
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const albumGridRef = useRef<HTMLDivElement>(null)
-  const pinchDistRef = useRef<number | null>(null)
-  const pinchStartHRef = useRef<number>(rowHeight)
 
   useDragBoxSelect({
     enabled: Boolean(activeAlbum) && selectMode,
@@ -74,6 +73,7 @@ export function AlbumsView({
     selectedIds,
     onSelectionChange: setSelectedIds,
   })
+  usePinchGalleryZoom(albumGridRef, rowHeight, minRowH, maxRowH, onRowHeightChange, Boolean(activeAlbum))
 
   useEffect(() => {
     onActiveAlbumChange?.(activeAlbum ? activeAlbum.id : null)
@@ -308,28 +308,6 @@ export function AlbumsView({
             ref={albumGridRef}
             className="justified-grid"
             style={{ ['--row-h' as string]: `${rowHeight}px` }}
-            onTouchStart={(e) => {
-              if (e.touches.length === 2 && onRowHeightChange) {
-                pinchDistRef.current = Math.hypot(
-                  e.touches[0].clientX - e.touches[1].clientX,
-                  e.touches[0].clientY - e.touches[1].clientY
-                )
-                pinchStartHRef.current = rowHeight
-              }
-            }}
-            onTouchMove={(e) => {
-              if (e.touches.length === 2 && pinchDistRef.current && onRowHeightChange) {
-                const dist = Math.hypot(
-                  e.touches[0].clientX - e.touches[1].clientX,
-                  e.touches[0].clientY - e.touches[1].clientY
-                )
-                const next = Math.min(maxRowH, Math.max(minRowH, Math.round(pinchStartHRef.current * (dist / pinchDistRef.current))))
-                onRowHeightChange(next)
-              }
-            }}
-            onTouchEnd={() => {
-              pinchDistRef.current = null
-            }}
           >
             {albumAssets.map((a, idx) => {
               const ar = a.width > 0 && a.height > 0 ? Math.min(2.6, Math.max(0.45, a.width / a.height)) : 1.333

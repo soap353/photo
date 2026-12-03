@@ -25,6 +25,7 @@ import { Album, api, AppSettings, Asset, DiskStats, StatusResponse } from './api
 import { AuthGate } from './components/AuthGate'
 import { Lightbox, OriginRect } from './components/Lightbox'
 import { useDragBoxSelect } from './hooks/useDragBoxSelect'
+import { usePinchGalleryZoom } from './hooks/usePinchGalleryZoom'
 import { AlbumsView } from './components/AlbumsView'
 import { FilesView } from './components/FilesView'
 import { SettingsPage } from './components/SettingsModal'
@@ -242,6 +243,7 @@ function LumaApp() {
     selectedIds,
     onSelectionChange: setSelectedIds,
   })
+  usePinchGalleryZoom(gridRef, clampedRowH, minRowH, maxRowH, setRowHeight, tab === 'photos' && !lightbox)
 
   const loadStatus = useCallback(async () => {
     const s = await api.status()

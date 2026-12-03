@@ -609,7 +609,7 @@ export function Lightbox({
                 : animTarget
                   ? 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
                   : 'none',
-              willChange: 'transform',
+              willChange: flyingIn || animTarget || swipeDx !== 0 ? 'transform' : undefined,
             }}
           >
             {([-1, 0, 1] as const).map((offset) => {
@@ -753,13 +753,12 @@ export function Lightbox({
                         style={
                           isCurrent
                             ? {
-                                transform: zoom > 1 ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` : 'none',
+                                transform: zoom > 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
                                 cursor: zoom > 1 ? 'grab' : 'pointer',
                                 transition:
                                   dragOrigin.current || pinchOrigin.current || touchPanOrigin.current
                                     ? 'none'
                                     : 'transform 140ms ease-out',
-                                willChange: zoom > 1 ? 'transform' : undefined,
                               }
                             : { cursor: 'pointer' }
                         }
