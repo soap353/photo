@@ -40,6 +40,12 @@ html, body {
   font-family: var(--font-sans);
   margin: 0;
   padding: 0;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button, a {
+  touch-action: manipulation;
 }
 
 .luma-surface {

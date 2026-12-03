@@ -15,6 +15,7 @@ import {
   Trash2,
   Upload,
   Wrench,
+  X,
 } from 'lucide-react'
 import { Album, DiskStats, formatBytes } from '../api'
 
@@ -39,6 +40,8 @@ interface Props {
   uploadPct: number | null
   uploadCount: number
   diskStats: DiskStats | null
+  mobileOpen?: boolean
+  onCloseMobile?: () => void
 }
 
 export function Sidebar({
@@ -51,6 +54,8 @@ export function Sidebar({
   uploadPct,
   uploadCount,
   diskStats,
+  mobileOpen = false,
+  onCloseMobile,
 }: Props) {
   const [albumsOpen, setAlbumsOpen] = useState(true)
 
@@ -65,29 +70,49 @@ export function Sidebar({
   })
 
   const lockedAlbums = albums.filter((a) => a.isLocked)
+  const navAndClose = (section: NavSection, sub?: 'storage' | 'trash' | 'cleanup') => {
+    onNavigate(section, sub)
+    onCloseMobile?.()
+  }
 
   return (
-    <aside
-      className={`hidden sm:flex flex-col shrink-0 border-r sm:sticky sm:top-[53px] sm:h-[calc(100vh-53px)] sm:self-start transition-all duration-200 select-none ${
-        collapsed ? 'w-14' : 'w-56'
-      }`}
-      style={{ borderColor: 'var(--line-color)', background: 'var(--canvas-bg)' }}
-    >
-      {/* Top Collapse Toggle */}
-      <div className={`px-3 pt-3 pb-2 flex items-center ${collapsed ? 'justify-center' : 'justify-between'}`}>
-        {!collapsed && (
-          <span className="text-[10px] font-semibold uppercase tracking-wider px-1" style={{ color: 'var(--text-secondary)' }}>
-            Browse
-          </span>
-        )}
-        <button
-          onClick={onToggleCollapse}
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="btn-plain p-1 rounded-md"
-        >
-          {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
-        </button>
-      </div>
+    <>
+      {mobileOpen && (
+        <div
+          className="sm:hidden fixed inset-0 z-40"
+          style={{ background: 'var(--backdrop)', backdropFilter: 'blur(8px)' }}
+          onClick={onCloseMobile}
+        />
+      )}
+      <aside
+        className={`${
+          mobileOpen ? 'fixed inset-y-0 left-0 z-50 flex w-64 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]' : 'hidden'
+        } sm:flex flex-col shrink-0 border-r sm:sticky sm:top-[53px] sm:h-[calc(100vh-53px)] sm:self-start transition-all duration-200 select-none ${
+          mobileOpen ? 'w-64' : collapsed ? 'w-14' : 'w-56'
+        }`}
+        style={{ borderColor: 'var(--line-color)', background: 'var(--canvas-bg)' }}
+      >
+        {/* Top Collapse / Close Toggle */}
+        <div className={`px-3 pt-3 pb-2 flex items-center ${!mobileOpen && collapsed ? 'justify-center' : 'justify-between'}`}>
+          {(mobileOpen || !collapsed) && (
+            <span className="text-[10px] font-semibold uppercase tracking-wider px-1" style={{ color: 'var(--text-secondary)' }}>
+              Browse
+            </span>
+          )}
+          {mobileOpen ? (
+            <button onClick={onCloseMobile} title="Close menu" className="btn-plain p-1 rounded-md sm:hidden">
+              <X className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              onClick={onToggleCollapse}
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="btn-plain p-1 rounded-md"
+            >
+              {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+          )}
+        </div>
 
       {/* Scrollable Nav */}
       <div className="flex-1 overflow-y-auto px-2 space-y-1">
@@ -256,5 +281,6 @@ export function Sidebar({
         )
       })()}
     </aside>
+    </>
   )
 }

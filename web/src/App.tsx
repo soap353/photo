@@ -9,6 +9,7 @@ import {
   Heart,
   Image as ImageIcon,
   LogOut,
+  Menu,
   Search,
   Settings,
   SlidersHorizontal,
@@ -110,6 +111,7 @@ function LumaApp() {
   const [activeTag, setActiveTag] = useState('')
   const [showFilterMenu, setShowFilterMenu] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('luma-sidebar-collapsed') === '1')
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'storage' | 'trash' | 'cleanup'>('general')
   const [pendingAlbumId, setPendingAlbumId] = useState<string | null>(null)
   const [showTagsView, setShowTagsView] = useState(false)
@@ -176,6 +178,7 @@ function LumaApp() {
     document.documentElement.classList.toggle('theme-dark', theme === 'dark')
     document.documentElement.classList.toggle('theme-light', theme === 'light')
     localStorage.setItem('luma-theme', theme)
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#121214' : '#e4e4e7')
   }, [theme])
 
   useEffect(() => {
@@ -635,9 +638,12 @@ function LumaApp() {
       />
 
       {/* Immich-Inspired Top Bar: Logo + Integrated Search/Filter + Zoom + Upload */}
-      <header className="sticky top-0 z-30 border-b px-4 sm:px-6 sm:h-[53px] flex flex-col justify-center" style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}>
+      <header className="sticky top-0 z-30 border-b px-4 sm:px-6 pt-[env(safe-area-inset-top)] sm:h-[53px] flex flex-col justify-center" style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}>
         <div className="py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 shrink-0">
+            <button onClick={() => setMobileMenuOpen(true)} title="Menu" className="btn-plain sm:hidden p-1 -ml-1">
+              <Menu className="w-5 h-5" />
+            </button>
             <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => handleSidebarNavigate('photos')} />
             <span className="font-semibold tracking-tight text-sm cursor-pointer" onClick={() => handleSidebarNavigate('photos')}>Luma</span>
             <button onClick={() => handleSidebarNavigate('settings')} className="btn-plain hidden lg:inline-flex items-center gap-1.5 text-[11px] ml-1">
@@ -833,6 +839,8 @@ function LumaApp() {
           uploadPct={uploadPct}
           uploadCount={uploadCount}
           diskStats={diskStats}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
         />
 
         <main className="flex-1 min-w-0 px-3 sm:px-6 pt-3 pb-20 sm:pb-12">
@@ -1106,13 +1114,17 @@ function LumaApp() {
               ['settings', 'Settings', Settings],
             ] as const
           ).map(([key, label, Icon]) => {
-            const active = tab === key
+            const active =
+              key === 'photos'
+                ? activeNavSection === 'photos' || activeNavSection === 'favorites' || activeNavSection === 'tags'
+                : key === 'settings'
+                  ? activeNavSection === 'settings' || activeNavSection === 'utilities' || activeNavSection === 'trash'
+                  : tab === key
             return (
               <button
                 key={key}
                 onClick={() => {
-                  navigate(key)
-                  exitSelectMode()
+                  handleSidebarNavigate(key)
                 }}
                 className={`btn-plain py-1 inline-flex items-center gap-1 ${active ? 'btn-tab-active' : ''}`}
               >

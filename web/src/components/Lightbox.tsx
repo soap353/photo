@@ -314,7 +314,7 @@ export function Lightbox({
     >
       {/* Top Controls (Simple on mobile: filename + Info + Close) */}
       <div
-        className="flex items-center justify-between gap-2 p-3 sm:p-4 z-10"
+        className="flex items-center justify-between gap-2 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 z-10"
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose()
         }}
@@ -414,7 +414,7 @@ export function Lightbox({
       >
         <div
           ref={stageRef}
-          className="flex-1 relative flex items-center justify-center min-w-0 min-h-0 overflow-hidden"
+          className="flex-1 relative flex items-center justify-center min-w-0 min-h-0 overflow-hidden touch-none"
           onClick={(e) => {
             if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
           }}
