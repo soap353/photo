@@ -92,6 +92,7 @@ func gzipMiddleware(next http.Handler) http.Handler {
 			strings.HasSuffix(p, "/file") ||
 			strings.HasSuffix(p, "/thumb") ||
 			strings.HasSuffix(p, "/stream") ||
+			strings.Contains(p, "/track/") ||
 			strings.HasSuffix(p, "/zip") {
 			next.ServeHTTP(w, r)
 			return

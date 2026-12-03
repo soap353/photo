@@ -27,6 +27,7 @@ import (
 func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("GET /api/assets/{id}/stream", s.requireAuth(s.handleStreamVideo))
+	mux.HandleFunc("GET /api/assets/{id}/track/{idx}", s.requireAuth(s.handleServeVideoTrack))
 	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
 	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
 
@@ -59,8 +60,8 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "album_locked")
 		return
 	}
-	var storagePath, kind string
-	if err := s.db.QueryRow(`SELECT storage_path, kind FROM assets WHERE id = ? AND deleted_at IS NULL`, id).Scan(&storagePath, &kind); err != nil || kind != "video" {
+	var storagePath, kind, origName string
+	if err := s.db.QueryRow(`SELECT storage_path, kind, orig_name FROM assets WHERE id = ? AND deleted_at IS NULL`, id).Scan(&storagePath, &kind, &origName); err != nil || (kind != "video" && !strings.HasSuffix(strings.ToLower(origName), ".360")) {
 		writeErr(w, http.StatusNotFound, "video not found")
 		return
 	}
@@ -89,18 +90,28 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 		defer vaultCloser.Close()
 	}
 
-	cmd := exec.CommandContext(r.Context(), ffmpeg,
-		"-loglevel", "error",
-		"-i", inputArg,
+	trackParam := r.URL.Query().Get("track")
+	args := []string{"-loglevel", "error", "-i", inputArg}
+	if trackParam != "" {
+		if idx, err := strconv.Atoi(trackParam); err == nil && idx >= 0 && idx <= 5 {
+			args = append(args, "-map", fmt.Sprintf("0:v:%d", idx), "-an")
+		}
+	}
+	args = append(args,
 		"-c:v", "libx264",
 		"-preset", "veryfast",
 		"-crf", "23",
 		"-pix_fmt", "yuv420p",
-		"-c:a", "aac",
+	)
+	if trackParam == "" {
+		args = append(args, "-c:a", "aac")
+	}
+	args = append(args,
 		"-movflags", "frag_keyframe+empty_moov+default_base_moof",
 		"-f", "mp4",
 		"pipe:1",
 	)
+	cmd := exec.CommandContext(r.Context(), ffmpeg, args...)
 	if vaultStdin != nil {
 		cmd.Stdin = vaultStdin
 	}
@@ -117,6 +128,124 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, stdout)
 	_ = cmd.Wait()
+}
+
+// handleServeVideoTrack extracts a secondary video track (e.g. GoPro MAX .360 track 0:v:1) via lossless stream copy (-c:v copy)
+// and caches the remuxed MP4 on disk for instant HTTP Range seeking.
+func (s *Server) handleServeVideoTrack(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canAccessAsset(r, id) {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	idx, err := strconv.Atoi(r.PathValue("idx"))
+	if err != nil || idx < 0 || idx > 5 {
+		writeErr(w, http.StatusBadRequest, "invalid track index")
+		return
+	}
+	var storagePath, kind, origName string
+	if err := s.db.QueryRow(`SELECT storage_path, kind, orig_name FROM assets WHERE id = ? AND deleted_at IS NULL`, id).Scan(&storagePath, &kind, &origName); err != nil || (kind != "video" && !strings.HasSuffix(strings.ToLower(origName), ".360")) {
+		writeErr(w, http.StatusNotFound, "video not found")
+		return
+	}
+	ffmpeg := s.thumbs.FFmpegPath()
+	if ffmpeg == "" {
+		writeErr(w, http.StatusNotImplemented, "ffmpeg not available")
+		return
+	}
+
+	if media.IsVaultFile(storagePath) {
+		key := s.findAssetVaultKey(id)
+		if len(key) != 32 {
+			writeErr(w, http.StatusForbidden, "album_locked")
+			return
+		}
+		vr, _, err := media.OpenVaultReader(storagePath, key)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "vault video missing")
+			return
+		}
+		tmpIn, err := os.CreateTemp("", "luma-v360-in-*.mp4")
+		if err != nil {
+			vr.Close()
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		inPath := tmpIn.Name()
+		defer os.Remove(inPath)
+		_, copyErr := io.Copy(tmpIn, vr)
+		vr.Close()
+		tmpIn.Close()
+		if copyErr != nil {
+			writeErr(w, http.StatusInternalServerError, copyErr.Error())
+			return
+		}
+		tmpOut := inPath + ".track.mp4"
+		defer os.Remove(tmpOut)
+		cmd := exec.CommandContext(r.Context(), ffmpeg,
+			"-y", "-loglevel", "error",
+			"-i", inPath,
+			"-map", fmt.Sprintf("0:v:%d", idx),
+			"-an", "-c:v", "copy",
+			"-movflags", "+faststart",
+			"-f", "mp4", tmpOut,
+		)
+		if err := cmd.Run(); err != nil {
+			writeErr(w, http.StatusNotFound, "video track not found")
+			return
+		}
+		f, err := os.Open(tmpOut)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		defer f.Close()
+		info, _ := f.Stat()
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeContent(w, r, fmt.Sprintf("track-%d.mp4", idx), info.ModTime(), f)
+		return
+	}
+
+	cacheDir := filepath.Join(s.ingestor.PrimaryStorageDir(), ".tracks")
+	_ = os.MkdirAll(cacheDir, 0o755)
+	cachePath := filepath.Join(cacheDir, fmt.Sprintf("%s-track%d.mp4", id, idx))
+	if _, err := os.Stat(cachePath); err != nil {
+		tmpOut := fmt.Sprintf("%s.tmp-%d.mp4", cachePath, time.Now().UnixNano())
+		cmd := exec.CommandContext(r.Context(), ffmpeg,
+			"-y", "-loglevel", "error",
+			"-i", storagePath,
+			"-map", fmt.Sprintf("0:v:%d", idx),
+			"-an", "-c:v", "copy",
+			"-movflags", "+faststart",
+			"-f", "mp4", tmpOut,
+		)
+		if err := cmd.Run(); err != nil {
+			_ = os.Remove(tmpOut)
+			writeErr(w, http.StatusNotFound, "video track not found")
+			return
+		}
+		if err := os.Rename(tmpOut, cachePath); err != nil {
+			_ = os.Remove(tmpOut)
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
+	f, err := os.Open(cachePath)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "track missing")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	http.ServeContent(w, r, fmt.Sprintf("track-%d.mp4", idx), info.ModTime(), f)
 }
 
 // --- Batch Operations ---

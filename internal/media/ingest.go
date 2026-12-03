@@ -480,7 +480,7 @@ func detectMime(path, origName string) string {
 		return "image/x-icon"
 	case ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef", ".srw", ".x3f":
 		return "image/x-raw"
-	case ".mp4", ".m4v":
+	case ".mp4", ".m4v", ".360":
 		return "video/mp4"
 	case ".mov":
 		return "video/quicktime"
@@ -531,7 +531,7 @@ func classifyKind(mimeType, origName string) string {
 		".tif", ".tiff", ".tga", ".ico",
 		".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef", ".srw", ".x3f":
 		return "image"
-	case ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".3gp", ".3g2",
+	case ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".360", ".3gp", ".3g2",
 		".wmv", ".flv", ".f4v", ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".mpe", ".vob", ".ogv", ".divx", ".asf", ".mxf":
 		return "video"
 	default:

@@ -933,7 +933,18 @@ export function Lightbox({
                           ? `/api/assets/${slideAsset.id}/stream`
                           : `/api/assets/${slideAsset.id}/thumb?size=md`
                       }
-                      kind={slideAsset.kind === 'video' ? 'video' : 'image'}
+                      isDualTrackEAC={slideAsset.origName.toLowerCase().endsWith('.360')}
+                      track1Src={
+                        slideAsset.origName.toLowerCase().endsWith('.360')
+                          ? `/api/assets/${slideAsset.id}/track/1`
+                          : undefined
+                      }
+                      track1FallbackSrc={
+                        slideAsset.origName.toLowerCase().endsWith('.360')
+                          ? `/api/assets/${slideAsset.id}/stream?track=1`
+                          : undefined
+                      }
+                      kind={slideAsset.kind === 'video' || slideAsset.origName.toLowerCase().endsWith('.360') ? 'video' : 'image'}
                       uiHidden={uiHidden}
                       onToggleUi={() => setUiHidden((v) => !v)}
                     />

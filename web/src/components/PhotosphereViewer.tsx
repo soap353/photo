@@ -5,6 +5,9 @@ import { formatDuration } from '../api'
 interface Props {
   src: string
   fallbackSrc?: string
+  track1Src?: string
+  track1FallbackSrc?: string
+  isDualTrackEAC?: boolean
   kind: 'image' | 'video'
   uiHidden?: boolean
   onToggleUi?: () => void
@@ -23,11 +26,18 @@ const FRAG_SRC = `
 precision highp float;
 varying vec2 vUv;
 uniform sampler2D uTex;
+uniform sampler2D uTex1;
 uniform float uYaw;
 uniform float uPitch;
 uniform float uFov;
 uniform float uAspect;
+uniform int uMode;       // 0 = equirectangular, 1 = GoPro MAX dual-track EAC
+uniform float uTexAspect;
 const float PI = 3.14159265359;
+
+float eac(float t) {
+  return clamp(0.5 + (1.0 / PI) * atan(t), 0.0005, 0.9995);
+}
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
@@ -41,6 +51,55 @@ void main() {
   float cy = cos(uYaw);
   float sy = sin(uYaw);
   d = vec3(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);
+
+  if (uMode == 1) {
+    // GoPro MAX Dual-Track EAC:
+    // Track 0 (uTex):  [Left (-X), Front (-Z), Right (+X)] upright
+    // Track 1 (uTex1): [Bottom (-Y), Back (+Z), Top (+Y)] rotated 90 deg CW
+    // Dynamic overlap margin: W = 3*H + 2*overlap => f = H/W, gap = (1 - 3*f)/2
+    float f = clamp(1.0 / max(uTexAspect, 3.0), 0.25, 0.3333333);
+    float gap = max(0.0, (1.0 - 3.0 * f) * 0.5);
+    vec3 a = abs(d);
+
+    if (a.z >= a.x && a.z >= a.y) {
+      if (d.z < 0.0) {
+        // Front (-Z) on Track 0, face 1
+        float u = (f + gap) + eac(d.x / (-d.z)) * f;
+        float v = eac(-d.y / (-d.z));
+        gl_FragColor = texture2D(uTex, vec2(u, v));
+      } else {
+        // Back (+Z) on Track 1, face 1 (rotated 90 CW)
+        float u = (f + gap) + eac(d.y / d.z) * f;
+        float v = eac(-d.x / d.z);
+        gl_FragColor = texture2D(uTex1, vec2(u, v));
+      }
+    } else if (a.x >= a.y) {
+      if (d.x < 0.0) {
+        // Left (-X) on Track 0, face 0
+        float u = eac(-d.z / (-d.x)) * f;
+        float v = eac(-d.y / (-d.x));
+        gl_FragColor = texture2D(uTex, vec2(u, v));
+      } else {
+        // Right (+X) on Track 0, face 2
+        float u = (1.0 - f) + eac(d.z / d.x) * f;
+        float v = eac(-d.y / d.x);
+        gl_FragColor = texture2D(uTex, vec2(u, v));
+      }
+    } else {
+      if (d.y < 0.0) {
+        // Bottom (-Y) on Track 1, face 0 (rotated 90 CW)
+        float u = eac(d.z / (-d.y)) * f;
+        float v = eac(-d.x / (-d.y));
+        gl_FragColor = texture2D(uTex1, vec2(u, v));
+      } else {
+        // Top (+Y) on Track 1, face 2 (rotated 90 CW)
+        float u = (1.0 - f) + eac(-d.z / d.y) * f;
+        float v = eac(-d.x / d.y);
+        gl_FragColor = texture2D(uTex1, vec2(u, v));
+      }
+    }
+    return;
+  }
 
   float lon = atan(d.x, -d.z);
   float lat = asin(clamp(d.y, -1.0, 1.0));
@@ -61,9 +120,31 @@ function compileShader(gl: WebGLRenderingContext, type: number, src: string): We
   return s
 }
 
-export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi }: Props) {
+function makeTexture(gl: WebGLRenderingContext): WebGLTexture | null {
+  const tex = gl.createTexture()
+  if (!tex) return null
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([18, 18, 20, 255]))
+  return tex
+}
+
+export function PhotosphereViewer({
+  src,
+  fallbackSrc,
+  track1Src,
+  track1FallbackSrc,
+  isDualTrackEAC,
+  kind,
+  uiHidden,
+  onToggleUi,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const video1Ref = useRef<HTMLVideoElement | null>(null)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [playing, setPlaying] = useState(true)
@@ -110,23 +191,28 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
     gl.enableVertexAttribArray(aPos)
     gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
 
-    const tex = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, tex)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([18, 18, 20, 255]))
+    const tex0 = makeTexture(gl)
+    const tex1 = makeTexture(gl)
 
+    const uTex = gl.getUniformLocation(prog, 'uTex')
+    const uTex1 = gl.getUniformLocation(prog, 'uTex1')
     const uYaw = gl.getUniformLocation(prog, 'uYaw')
     const uPitch = gl.getUniformLocation(prog, 'uPitch')
     const uFov = gl.getUniformLocation(prog, 'uFov')
     const uAspect = gl.getUniformLocation(prog, 'uAspect')
+    const uMode = gl.getUniformLocation(prog, 'uMode')
+    const uTexAspect = gl.getUniformLocation(prog, 'uTexAspect')
+
+    gl.uniform1i(uTex, 0)
+    gl.uniform1i(uTex1, 1)
 
     let alive = true
     let textureLoaded = false
+    let dualActive = Boolean(isDualTrackEAC && kind === 'video' && track1Src)
     let videoEl: HTMLVideoElement | null = null
+    let video1El: HTMLVideoElement | null = null
     let triedFallback = false
+    let triedTrack1Fallback = false
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -147,7 +233,8 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
       img.crossOrigin = 'anonymous'
       img.onload = () => {
         if (!alive) return
-        gl.bindTexture(gl.TEXTURE_2D, tex)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, tex0)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
         textureLoaded = true
         needsDrawRef.current = true
@@ -174,6 +261,31 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
       videoEl = v
       videoRef.current = v
 
+      if (dualActive && track1Src) {
+        const v1 = document.createElement('video')
+        v1.crossOrigin = 'anonymous'
+        v1.playsInline = true
+        v1.loop = true
+        v1.muted = true
+        v1.preload = 'auto'
+        v1.src = track1Src
+        video1El = v1
+        video1Ref.current = v1
+
+        v1.addEventListener('error', () => {
+          if (!alive) return
+          if (!triedTrack1Fallback && track1FallbackSrc) {
+            triedTrack1Fallback = true
+            v1.src = track1FallbackSrc
+            v1.load()
+            if (!v.paused) v1.play().catch(() => {})
+          } else {
+            // Fall back to single-track equirectangular if second track does not exist
+            dualActive = false
+          }
+        })
+      }
+
       const onMeta = () => {
         if (!alive) return
         setDuration(Number.isFinite(v.duration) ? v.duration : 0)
@@ -182,8 +294,27 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
         if (!alive) return
         setCurTime(v.currentTime)
       }
-      const onPlay = () => alive && setPlaying(true)
-      const onPause = () => alive && setPlaying(false)
+      const onPlay = () => {
+        if (!alive) return
+        setPlaying(true)
+        if (video1El) {
+          if (Math.abs(video1El.currentTime - v.currentTime) > 0.12) {
+            video1El.currentTime = v.currentTime
+          }
+          video1El.play().catch(() => {})
+        }
+      }
+      const onPause = () => {
+        if (!alive) return
+        setPlaying(false)
+        video1El?.pause()
+      }
+      const onSeeked = () => {
+        if (video1El) {
+          video1El.currentTime = v.currentTime
+        }
+        needsDrawRef.current = true
+      }
       const onErr = () => {
         if (!alive) return
         if (!triedFallback && fallbackSrc) {
@@ -199,12 +330,17 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
       v.addEventListener('timeupdate', onTime)
       v.addEventListener('play', onPlay)
       v.addEventListener('pause', onPause)
+      v.addEventListener('seeked', onSeeked)
       v.addEventListener('error', onErr)
+
       v.play().catch(() => {
         v.muted = true
         setMuted(true)
         v.play().catch(() => setPlaying(false))
       })
+      if (video1El) {
+        video1El.play().catch(() => {})
+      }
     }
 
     let rafId = 0
@@ -227,13 +363,28 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
       }
 
       if (videoEl && videoEl.readyState >= 2) {
-        if (!textureLoaded) {
+        // Keep Track 1 synced with Track 0 for GoPro MAX .360 files
+        if (dualActive && video1El && video1El.readyState >= 2) {
+          if (!videoEl.paused && video1El.paused) {
+            video1El.play().catch(() => {})
+          }
+          if (Math.abs(video1El.currentTime - videoEl.currentTime) > 0.12) {
+            video1El.currentTime = videoEl.currentTime
+          }
+        }
+        if (!textureLoaded && (!dualActive || (video1El && video1El.readyState >= 2))) {
           textureLoaded = true
           setReady(true)
         }
         if (!videoEl.paused || needsDrawRef.current) {
-          gl.bindTexture(gl.TEXTURE_2D, tex)
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, tex0)
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoEl)
+          if (dualActive && video1El && video1El.readyState >= 2) {
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, tex1)
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video1El)
+          }
           needsDrawRef.current = true
         }
       }
@@ -241,10 +392,16 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
       if (needsDrawRef.current && textureLoaded) {
         resize()
         needsDrawRef.current = false
+        const texAspect =
+          videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+            ? videoEl.videoWidth / videoEl.videoHeight
+            : 3.0476
         gl.uniform1f(uYaw, cam.yaw)
         gl.uniform1f(uPitch, cam.pitch)
         gl.uniform1f(uFov, cam.fov)
         gl.uniform1f(uAspect, canvas.width / Math.max(1, canvas.height))
+        gl.uniform1i(uMode, dualActive ? 1 : 0)
+        gl.uniform1f(uTexAspect, texAspect)
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       }
 
@@ -256,27 +413,32 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
       alive = false
       cancelAnimationFrame(rafId)
       window.removeEventListener('resize', resize)
-      if (videoEl) {
-        videoEl.pause()
-        videoEl.removeAttribute('src')
-        videoEl.load()
-        videoRef.current = null
+      for (const ve of [videoEl, video1El]) {
+        if (ve) {
+          ve.pause()
+          ve.removeAttribute('src')
+          ve.load()
+        }
       }
-      gl.deleteTexture(tex)
+      videoRef.current = null
+      video1Ref.current = null
+      if (tex0) gl.deleteTexture(tex0)
+      if (tex1) gl.deleteTexture(tex1)
       gl.deleteBuffer(buf)
       gl.deleteProgram(prog)
       gl.deleteShader(vs)
       gl.deleteShader(fs)
     }
-  }, [src, fallbackSrc, kind])
+  }, [src, fallbackSrc, track1Src, track1FallbackSrc, isDualTrackEAC, kind])
 
   const MAX_PITCH = (85 * Math.PI) / 180
 
   function applyDelta(dx: number, dy: number, dt: number) {
     const cam = camRef.current
     const scale = ((cam.fov / 75) * Math.PI) / Math.max(320, window.innerWidth)
-    const dYaw = -dx * scale * 1.35
-    const dPitch = -dy * scale * 1.35
+    // Inverted drag controls: dragging moves the view in the opposite direction
+    const dYaw = dx * scale * 1.35
+    const dPitch = dy * scale * 1.35
     cam.yaw += dYaw
     cam.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, cam.pitch + dPitch))
     if (dt > 0) {
@@ -386,7 +548,7 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
 
       {!ready && !error && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-white/75">
-          Loading 360° view…
+          {isDualTrackEAC ? 'Loading 360° dual-track view…' : 'Loading 360° view…'}
         </div>
       )}
 
@@ -433,6 +595,7 @@ export function PhotosphereViewer({ src, fallbackSrc, kind, uiHidden, onToggleUi
               if (!v) return
               const t = Number(e.target.value)
               v.currentTime = t
+              if (video1Ref.current) video1Ref.current.currentTime = t
               setCurTime(t)
               needsDrawRef.current = true
             }}
