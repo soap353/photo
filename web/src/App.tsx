@@ -536,12 +536,12 @@ function LumaApp() {
         }}
       />
 
-      {/* Top Header with Bottom Divider Line */}
-      <header
-        className="sticky top-0 z-30 border-b"
-        style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}
-      >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+      {/* Top Header with Inset Bottom Divider Line (does not touch page edges) */}
+      <header className="sticky top-0 z-30 px-4 sm:px-6" style={{ background: 'var(--canvas-bg)' }}>
+        <div
+          className="max-w-7xl mx-auto py-3 flex items-center justify-between gap-3 border-b"
+          style={{ borderColor: 'var(--line-color)' }}
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => navigate('photos')} />
             <span className="font-semibold tracking-tight text-sm cursor-pointer" onClick={() => navigate('photos')}>Luma</span>
@@ -602,30 +602,33 @@ function LumaApp() {
       <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-6 pt-3 pb-20 sm:pb-12">
         {tab === 'photos' && (
           <div className="space-y-2.5">
-            {/* Simple 2-row Mobile / 1-row Desktop Toolbar with Bottom Divider Line */}
-            <div
-              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-1 sm:px-0 pb-2.5 pt-1 border-b"
-              style={{ borderColor: 'var(--line-color)' }}
-            >
-              {/* Row 1 on mobile: Full-width Search */}
-              <div className="px-1 py-1.5 flex items-center gap-2 w-full sm:w-72">
-                <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search photos, dates, tags..."
-                  className="bg-transparent outline-none text-xs w-full"
-                />
-              </div>
+            {/* Simple 2-row Mobile / 1-row Desktop Toolbar with Split Underlines */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 px-1 sm:px-0 py-1.5">
+              {/* Row 1 on mobile: Search + Filter/Select each with its own underline */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-5 w-full sm:w-auto">
+                <div
+                  className="px-1 py-1.5 flex items-center gap-2 w-full sm:w-64 border-b"
+                  style={{ borderColor: 'var(--line-color)' }}
+                >
+                  <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search photos, dates, tags..."
+                    className="bg-transparent outline-none text-xs w-full"
+                  />
+                </div>
 
-              {/* Row 2 on mobile: Filter & Sort + Select + Zoom */}
-              <div className="flex items-center justify-between sm:justify-end gap-4 w-full sm:w-auto">
-                <div className="flex items-center gap-4">
+                {/* Filter & Select group with its own underline */}
+                <div
+                  className="flex items-center gap-4 pb-1.5 border-b w-fit"
+                  style={{ borderColor: 'var(--line-color)' }}
+                >
                   {/* Filter & Sort Dropdown */}
                   <div className="relative" ref={filterMenuRef}>
                     <button
                       onClick={() => setShowFilterMenu((v) => !v)}
-                      className="btn-plain py-1 text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="btn-plain py-0.5 text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
                       style={{ color: 'var(--text-primary)' }}
                     >
                       <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -721,15 +724,16 @@ function LumaApp() {
                   {/* Plain Select Toggle */}
                   <button
                     onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                    className={`btn-plain py-1 text-xs inline-flex items-center gap-1 whitespace-nowrap ${selectMode ? 'btn-accent' : ''}`}
+                    className={`btn-plain py-0.5 text-xs inline-flex items-center gap-1 whitespace-nowrap ${selectMode ? 'btn-accent' : ''}`}
                   >
                     <CheckSquare className="w-3.5 h-3.5" />
                     <span>{selectMode ? 'Done' : 'Select'}</span>
                   </button>
                 </div>
+              </div>
 
-                {/* Smooth Zoom Control */}
-                <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+              {/* Smooth Zoom Control */}
+              <div className="flex items-center justify-end gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                   <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} title="Zoom out" className="btn-plain p-1">
                     <ZoomOut className="w-3.5 h-3.5" />
                   </button>
@@ -747,7 +751,6 @@ function LumaApp() {
                     <ZoomIn className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              </div>
             </div>
 
             {/* Active Filter/Sort Summary */}
