@@ -852,6 +852,7 @@ export function Lightbox({
               const slideAsset = assets[index + offset]
               if (!slideAsset) return null
               const isCurrent = offset === 0
+              if (!isCurrent && (dismissDy !== 0 || dismissAnim !== null)) return null
               return (
                 <div
                   key={slideAsset.id}
