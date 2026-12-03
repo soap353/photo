@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/soap353/photo/internal/auth"
@@ -31,6 +32,8 @@ type Server struct {
 	events      *eventHub
 	buildCommit string
 	onControl   func(action string)
+	vaultMu     sync.RWMutex
+	vaultKeys   map[string][]byte
 }
 
 func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thumbs *media.ThumbPool, scanner *media.ExternalScanner, port int, webFS fs.FS, buildCommit ...string) *Server {
@@ -469,6 +472,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		if albumID != "" {
 			_, _ = s.db.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, albumID, res.ID)
+			if s.isAlbumLocked(albumID) {
+				s.lockAssetInAlbum(albumID, res.ID)
+			}
 		}
 		results = append(results, res)
 	}
@@ -569,9 +575,31 @@ func (s *Server) handleServeThumb(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveAssetFile(w http.ResponseWriter, r *http.Request, id string) {
 	var storagePath, origName, mimeType string
-	err := s.db.QueryRow(`SELECT storage_path, orig_name, mime FROM assets WHERE id = ?`, id).Scan(&storagePath, &origName, &mimeType)
+	var createdAt time.Time
+	err := s.db.QueryRow(`SELECT storage_path, orig_name, mime, created_at FROM assets WHERE id = ?`, id).Scan(&storagePath, &origName, &mimeType, &createdAt)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	if r.URL.Query().Get("download") == "1" || isActiveScriptMime(mimeType) {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(origName, `"`, "")))
+	}
+	if media.IsVaultFile(storagePath) {
+		key := s.findAssetVaultKey(id)
+		if len(key) != 32 {
+			writeErr(w, http.StatusForbidden, "album_locked")
+			return
+		}
+		vr, _, err := media.OpenVaultReader(storagePath, key)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "vault file missing")
+			return
+		}
+		defer vr.Close()
+		http.ServeContent(w, r, origName, createdAt, vr)
 		return
 	}
 	f, err := os.Open(storagePath)
@@ -585,12 +613,6 @@ func (s *Server) serveAssetFile(w http.ResponseWriter, r *http.Request, id strin
 		writeErr(w, http.StatusInternalServerError, "stat failed")
 		return
 	}
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("Content-Security-Policy", "sandbox")
-	if r.URL.Query().Get("download") == "1" || isActiveScriptMime(mimeType) {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(origName, `"`, "")))
-	}
 	http.ServeContent(w, r, origName, info.ModTime(), f)
 }
 
@@ -602,20 +624,42 @@ func (s *Server) serveAssetThumb(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	if thumbPath != "" {
-		target := thumbPath
-		if r.URL.Query().Get("size") == "sm" {
-			sm := strings.TrimSuffix(thumbPath, ".jpg") + "_sm.jpg"
-			if _, err := os.Stat(sm); err == nil {
-				target = sm
+		if media.IsVaultFile(thumbPath) {
+			key := s.findAssetVaultKey(id)
+			if len(key) != 32 {
+				writeErr(w, http.StatusForbidden, "album_locked")
+				return
 			}
-		}
-		if f, err := os.Open(target); err == nil {
-			defer f.Close()
-			if info, err := f.Stat(); err == nil {
+			target := thumbPath
+			if r.URL.Query().Get("size") == "sm" {
+				sm := strings.TrimSuffix(thumbPath, "_md.lumaenc") + "_sm.lumaenc"
+				if _, err := os.Stat(sm); err == nil {
+					target = sm
+				}
+			}
+			if vr, _, err := media.OpenVaultReader(target, key); err == nil {
+				defer vr.Close()
 				w.Header().Set("Content-Type", "image/jpeg")
 				w.Header().Set("Cache-Control", "private, max-age=604800")
-				http.ServeContent(w, r, "thumb.jpg", info.ModTime(), f)
+				http.ServeContent(w, r, "thumb.jpg", time.Time{}, vr)
 				return
+			}
+		} else {
+			target := thumbPath
+			if r.URL.Query().Get("size") == "sm" {
+				sm := strings.TrimSuffix(thumbPath, ".jpg") + "_sm.jpg"
+				if _, err := os.Stat(sm); err == nil {
+					target = sm
+				}
+			}
+			if f, err := os.Open(target); err == nil {
+				defer f.Close()
+				if info, err := f.Stat(); err == nil {
+					w.Header().Set("Content-Type", "image/jpeg")
+					w.Header().Set("Cache-Control", "private, max-age=604800")
+					http.ServeContent(w, r, "thumb.jpg", info.ModTime(), f)
+					return
+				}
 			}
 		}
 	}
@@ -734,8 +778,9 @@ func (s *Server) handleCreateAlbum(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// Auto-unlock newly created locked album in creator's session
+	// Auto-unlock newly created locked album in creator's session & store vault key in memory
 	if pwHash != "" {
+		s.setVaultKey(id, media.DeriveVaultKey(id, body.Password))
 		_ = s.auth.UnlockAlbum(w, r, id)
 	}
 	s.notifyChange()
@@ -762,7 +807,22 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Password != nil {
 		if *body.Password == "" {
+			oldKey := s.getVaultKey(id)
+			var assetIDs []string
+			if rows, err := s.db.Query(`SELECT asset_id FROM album_assets WHERE album_id = ?`, id); err == nil {
+				for rows.Next() {
+					var aid string
+					if rows.Scan(&aid) == nil {
+						assetIDs = append(assetIDs, aid)
+					}
+				}
+				rows.Close()
+			}
 			_, _ = s.db.Exec(`UPDATE albums SET password_hash = '', hide_from_timeline = 0 WHERE id = ?`, id)
+			for _, aid := range assetIDs {
+				s.unlockAssetIfNoLockedAlbums(aid, oldKey)
+			}
+			s.clearVaultKey(id)
 		} else {
 			h, err := auth.HashPassword(*body.Password)
 			if err != nil {
@@ -770,7 +830,9 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_, _ = s.db.Exec(`UPDATE albums SET password_hash = ? WHERE id = ?`, h, id)
+			s.setVaultKey(id, media.DeriveVaultKey(id, *body.Password))
 			_ = s.auth.UnlockAlbum(w, r, id)
+			s.lockAllAssetsInAlbum(id)
 		}
 	}
 	if body.HideFromTimeline != nil {
@@ -785,7 +847,22 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteAlbum(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	oldKey := s.getVaultKey(id)
+	var assetIDs []string
+	if rows, err := s.db.Query(`SELECT asset_id FROM album_assets WHERE album_id = ?`, id); err == nil {
+		for rows.Next() {
+			var aid string
+			if rows.Scan(&aid) == nil {
+				assetIDs = append(assetIDs, aid)
+			}
+		}
+		rows.Close()
+	}
 	_, _ = s.db.Exec(`DELETE FROM albums WHERE id = ?`, id)
+	for _, aid := range assetIDs {
+		s.unlockAssetIfNoLockedAlbums(aid, oldKey)
+	}
+	s.clearVaultKey(id)
 	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -813,15 +890,22 @@ func (s *Server) handleUnlockAlbum(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "incorrect album password")
 		return
 	}
+	if pwHash != "" {
+		s.setVaultKey(id, media.DeriveVaultKey(id, body.Password))
+	}
 	if err := s.auth.UnlockAlbum(w, r, id); err != nil {
 		writeErr(w, http.StatusInternalServerError, "unlock failed")
 		return
+	}
+	if pwHash != "" {
+		s.lockAllAssetsInAlbum(id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"unlocked": true})
 }
 
 func (s *Server) handleLockAlbum(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	s.clearVaultKey(id)
 	_ = s.auth.LockAlbumSession(r, id)
 	writeJSON(w, http.StatusOK, map[string]any{"locked": true})
 }
@@ -870,8 +954,12 @@ func (s *Server) handleAddAlbumAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	locked := s.isAlbumLocked(id)
 	for _, aid := range body.AssetIDs {
 		_, _ = s.db.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, id, aid)
+		if locked {
+			s.lockAssetInAlbum(id, aid)
+		}
 	}
 	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -880,7 +968,9 @@ func (s *Server) handleAddAlbumAssets(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRemoveAlbumAsset(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	assetID := r.PathValue("assetId")
+	key := s.getVaultKey(id)
 	_, _ = s.db.Exec(`DELETE FROM album_assets WHERE album_id = ? AND asset_id = ?`, id, assetID)
+	s.unlockAssetIfNoLockedAlbums(assetID, key)
 	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

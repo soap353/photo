@@ -118,7 +118,7 @@ export function MediaTile({
       className="justified-tile"
       style={{
         ['--ar' as string]: aspectRatio,
-        ...(selected ? { outline: '2px solid var(--accent)', outlineOffset: '-2px' } : {}),
+        ...(selected ? { outline: '2.5px solid #ffffff', outlineOffset: '-2.5px', boxShadow: 'inset 0 0 0 4px rgba(0,0,0,0.65)' } : {}),
       }}
     >
       {asset.kind === 'video' && (!asset.hasThumb || thumbErr) ? (
@@ -175,13 +175,15 @@ export function MediaTile({
 
       {selectMode && (
         <div
-          className="absolute top-1.5 left-1.5 w-5 h-5 flex items-center justify-center pointer-events-none rounded-sm"
+          className="absolute top-1.5 left-1.5 w-5 h-5 flex items-center justify-center pointer-events-none rounded-md"
           style={{
-            background: selected ? 'var(--accent)' : 'rgba(0,0,0,0.45)',
-            color: '#fff',
+            background: selected ? '#ffffff' : 'rgba(9, 9, 11, 0.6)',
+            color: selected ? '#09090b' : '#ffffff',
+            border: selected ? '1.5px solid #09090b' : '1.5px solid rgba(255, 255, 255, 0.9)',
+            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.65)',
           }}
         >
-          {selected && <Check className="w-3.5 h-3.5" />}
+          {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
         </div>
       )}
 
