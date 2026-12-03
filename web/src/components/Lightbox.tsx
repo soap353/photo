@@ -636,10 +636,26 @@ export function Lightbox({
 
         {/* Full Metadata & Tags Drawer (full-screen sheet on mobile, side panel on desktop) */}
         {showInfo && (
-          <aside className="glass-strong p-5 w-full sm:w-88 shrink-0 overflow-y-auto space-y-5 fixed inset-0 sm:static z-40 sm:z-20">
-            <div className="flex items-center justify-between pb-2 border-b sm:border-b-0 sm:pb-0" style={{ borderColor: 'var(--glass-border)' }}>
+          <aside
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-strong px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))] sm:p-5 w-full sm:w-88 shrink-0 overflow-y-auto space-y-5 fixed inset-0 sm:static z-[60] sm:z-20"
+            style={{ background: 'var(--canvas-bg)' }}
+          >
+            <div
+              className="sticky top-0 z-10 flex items-center justify-between py-2 border-b sm:border-b-0 sm:py-0"
+              style={{ borderColor: 'var(--glass-border)', background: 'var(--canvas-bg)' }}
+            >
               <h3 className="text-sm font-semibold">Details</h3>
-              <button onClick={() => setShowInfo(false)} className="btn-plain sm:hidden p-1.5" aria-label="Close details">
+              <button
+                type="button"
+                onClick={() => setShowInfo(false)}
+                className="btn-plain sm:hidden px-2 py-1.5 inline-flex items-center gap-1 text-xs min-h-[40px]"
+                aria-label="Close details"
+              >
+                <span>Done</span>
                 <X className="w-5 h-5" />
               </button>
             </div>

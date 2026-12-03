@@ -115,6 +115,8 @@ function LumaApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'storage' | 'trash' | 'cleanup'>('general')
   const [pendingAlbumId, setPendingAlbumId] = useState<string | null>(null)
+  const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null)
+  const [albumRefreshKey, setAlbumRefreshKey] = useState(0)
   const [showTagsView, setShowTagsView] = useState(false)
 
   const [mediaAssets, setMediaAssets] = useState<Asset[]>([])
@@ -404,6 +406,7 @@ function LumaApp() {
           : `Uploaded ${added} file(s)`
       showToast(msg)
       await Promise.all([loadStatus(), loadLibrary()])
+      if (albumId) setAlbumRefreshKey((k) => k + 1)
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Upload failed')
     } finally {
@@ -415,7 +418,7 @@ function LumaApp() {
   }
 
   uploadHandlerRef.current = (fl) => {
-    void handleFilesUpload(fl)
+    void handleFilesUpload(fl, tab === 'albums' && activeAlbumId ? activeAlbumId : undefined)
   }
 
   // Global window-level drag-and-drop anywhere in the app (zero child-hover flicker)
@@ -776,7 +779,7 @@ function LumaApp() {
               <>
                 <button
                   onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                  className={`btn-plain py-1 text-xs inline-flex items-center gap-1 ${selectMode ? 'btn-accent' : ''}`}
+                  className={`btn-plain py-1 text-xs hidden sm:inline-flex items-center gap-1 ${selectMode ? 'btn-accent' : ''}`}
                 >
                   <CheckSquare className="w-3.5 h-3.5" />
                   <span className="hidden md:inline">{selectMode ? 'Done' : 'Select'}</span>
@@ -801,7 +804,10 @@ function LumaApp() {
                 </div>
               </>
             )}
-            <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5">
+            <button
+              onClick={() => triggerUpload(tab === 'albums' && activeAlbumId ? activeAlbumId : undefined)}
+              className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5"
+            >
               <Upload className="w-3.5 h-3.5" />
               <span>Upload</span>
             </button>
@@ -1005,9 +1011,10 @@ function LumaApp() {
               albums={albums}
               initialAlbumId={pendingAlbumId}
               onClearInitialAlbum={() => setPendingAlbumId(null)}
+              onActiveAlbumChange={setActiveAlbumId}
+              refreshKey={albumRefreshKey}
               onRefresh={loadLibrary}
               onOpenAsset={(assets, index) => setLightbox({ assets, index })}
-              onUploadToAlbum={(id) => triggerUpload(id)}
               onToast={showToast}
             />
           )}

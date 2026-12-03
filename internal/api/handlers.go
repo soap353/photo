@@ -310,23 +310,12 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		args = append(args, like, like, like, like)
 	}
 
-	// Hide assets that are inside a locked album marked hide_from_timeline=1 (unless unlocked in session)
-	if len(unlocked) == 0 {
-		where = append(where, `NOT EXISTS (
-			SELECT 1 FROM album_assets aa JOIN albums al ON al.id = aa.album_id
-			WHERE aa.asset_id = a.id AND al.password_hash != '' AND al.hide_from_timeline = 1
-		)`)
-	} else {
-		placeholders := make([]string, 0, len(unlocked))
-		for id := range unlocked {
-			placeholders = append(placeholders, "?")
-			args = append(args, id)
-		}
-		where = append(where, fmt.Sprintf(`NOT EXISTS (
-			SELECT 1 FROM album_assets aa JOIN albums al ON al.id = aa.album_id
-			WHERE aa.asset_id = a.id AND al.password_hash != '' AND al.hide_from_timeline = 1 AND al.id NOT IN (%s)
-		)`, strings.Join(placeholders, ",")))
-	}
+	// Never show password-locked album contents in the main gallery
+	_ = unlocked
+	where = append(where, `NOT EXISTS (
+		SELECT 1 FROM album_assets aa JOIN albums al ON al.id = aa.album_id
+		WHERE aa.asset_id = a.id AND al.password_hash != ''
+	)`)
 
 	orderBy := "a.taken_at DESC, a.created_at DESC"
 	switch q.Get("sort") {
@@ -676,7 +665,7 @@ func (s *Server) canAccessAsset(r *http.Request, assetID string) bool {
 	rows, err := s.db.Query(`
 		SELECT al.id FROM albums al
 		JOIN album_assets aa ON aa.album_id = al.id
-		WHERE aa.asset_id = ? AND al.password_hash != '' AND al.hide_from_timeline = 1`, assetID)
+		WHERE aa.asset_id = ? AND al.password_hash != ''`, assetID)
 	if err != nil {
 		return true
 	}
@@ -733,8 +722,8 @@ func (s *Server) handleListAlbums(w http.ResponseWriter, r *http.Request) {
 		if al.CoverAssetID == "" {
 			al.CoverAssetID = fallbackCover
 		}
-		// Never expose cover thumbnail for locked albums until unlocked
-		if al.IsLocked && !al.Unlocked {
+		// Never expose a cover thumbnail preview for password-secured albums
+		if al.IsLocked {
 			al.CoverAssetID = ""
 		}
 		out = append(out, al)
@@ -768,7 +757,7 @@ func (s *Server) handleCreateAlbum(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hide := 0
-	if body.HideFromTimeline && pwHash != "" {
+	if pwHash != "" {
 		hide = 1
 	}
 	id := auth.RandomToken(10)
@@ -778,11 +767,7 @@ func (s *Server) handleCreateAlbum(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// Auto-unlock newly created locked album in creator's session & store vault key in memory
-	if pwHash != "" {
-		s.setVaultKey(id, media.DeriveVaultKey(id, body.Password))
-		_ = s.auth.UnlockAlbum(w, r, id)
-	}
+	// Newly created password-locked albums start locked immediately until explicitly unlocked in a session.
 	s.notifyChange()
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
@@ -847,6 +832,7 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteAlbum(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	deleteAssets := r.URL.Query().Get("delete_assets") == "1"
 	oldKey := s.getVaultKey(id)
 	var assetIDs []string
 	if rows, err := s.db.Query(`SELECT asset_id FROM album_assets WHERE album_id = ?`, id); err == nil {
@@ -858,9 +844,17 @@ func (s *Server) handleDeleteAlbum(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
+	if deleteAssets && len(assetIDs) > 0 {
+		now := time.Now().UTC()
+		for _, aid := range assetIDs {
+			_, _ = s.db.Exec(`UPDATE assets SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`, now, aid)
+		}
+	}
 	_, _ = s.db.Exec(`DELETE FROM albums WHERE id = ?`, id)
-	for _, aid := range assetIDs {
-		s.unlockAssetIfNoLockedAlbums(aid, oldKey)
+	if !deleteAssets {
+		for _, aid := range assetIDs {
+			s.unlockAssetIfNoLockedAlbums(aid, oldKey)
+		}
 	}
 	s.clearVaultKey(id)
 	s.notifyChange()

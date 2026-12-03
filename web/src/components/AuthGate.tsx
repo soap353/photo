@@ -85,7 +85,7 @@ export function AuthGate({ isSetup, onSuccess }: Props) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={isSetup ? 'Passcode' : 'Choose a passcode (4+ chars)'}
-                className="glass-input w-full px-4 py-3 rounded-2xl text-sm outline-none"
+                className="glass-input w-full px-4 py-3 rounded-2xl text-base sm:text-sm outline-none"
               />
               {!isSetup && (
                 <input
@@ -93,7 +93,7 @@ export function AuthGate({ isSetup, onSuccess }: Props) {
                   value={confirm}
                   onChange={(e) => setConfirm(e.target.value)}
                   placeholder="Confirm passcode"
-                  className="glass-input w-full px-4 py-3 rounded-2xl text-sm outline-none"
+                  className="glass-input w-full px-4 py-3 rounded-2xl text-base sm:text-sm outline-none"
                 />
               )}
             </div>

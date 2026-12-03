@@ -44,14 +44,11 @@ export function MediaTile({
   const prebufferTimer = useRef<number | undefined>(undefined)
   const hoverTimer = useRef<number | undefined>(undefined)
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const longPressTimer = useRef<number | undefined>(undefined)
-  const longPressed = useRef(false)
 
   useEffect(() => {
     return () => {
       window.clearTimeout(prebufferTimer.current)
       window.clearTimeout(hoverTimer.current)
-      window.clearTimeout(longPressTimer.current)
     }
   }, [])
 
@@ -66,18 +63,6 @@ export function MediaTile({
 
   const canHoverPlay = asset.kind === 'video' || Boolean(asset.liveVideoId) || isAnimatedImage(asset)
 
-  const handleTouchStart = () => {
-    longPressed.current = false
-    longPressTimer.current = window.setTimeout(() => {
-      longPressed.current = true
-      onLongPress()
-    }, 480)
-  }
-
-  const clearLongPress = () => {
-    window.clearTimeout(longPressTimer.current)
-  }
-
   const aspectRatio =
     asset.width > 0 && asset.height > 0
       ? Math.min(2.6, Math.max(0.45, asset.width / asset.height))
@@ -86,15 +71,8 @@ export function MediaTile({
   return (
     <div
       onClick={(e) => {
-        if (longPressed.current) {
-          longPressed.current = false
-          return
-        }
         onClick(e)
       }}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={clearLongPress}
-      onTouchMove={clearLongPress}
       onMouseEnter={() => {
         if (selectMode || !canHoverPlay) return
         window.clearTimeout(prebufferTimer.current)

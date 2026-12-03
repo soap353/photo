@@ -245,7 +245,8 @@ export const api = {
     req<{ id: string }>('/api/albums', { method: 'POST', body: JSON.stringify(body) }),
   updateAlbum: (id: string, body: { name?: string; description?: string; password?: string; hideFromTimeline?: boolean }) =>
     req<{ ok: boolean }>(`/api/albums/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteAlbum: (id: string) => req<{ ok: boolean }>(`/api/albums/${id}`, { method: 'DELETE' }),
+  deleteAlbum: (id: string, deleteAssets = false) =>
+    req<{ ok: boolean }>(`/api/albums/${id}${deleteAssets ? '?delete_assets=1' : ''}`, { method: 'DELETE' }),
   unlockAlbum: (id: string, password: string) =>
     req<{ unlocked: boolean }>(`/api/albums/${id}/unlock`, { method: 'POST', body: JSON.stringify({ password }) }),
   lockAlbum: (id: string) => req<{ locked: boolean }>(`/api/albums/${id}/lock`, { method: 'POST' }),

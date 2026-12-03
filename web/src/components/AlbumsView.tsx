@@ -1,23 +1,44 @@
-import { useEffect, useState } from 'react'
-import { ArrowLeft, FolderOpen, Lock, Plus, Trash2, Unlock, Upload, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowLeft,
+  Check,
+  CheckSquare,
+  Download,
+  FolderMinus,
+  FolderOpen,
+  Heart,
+  Lock,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { Album, api, Asset, formatDuration } from '../api'
 
 interface Props {
   albums: Album[]
   initialAlbumId?: string | null
   onClearInitialAlbum?: () => void
+  onActiveAlbumChange?: (albumId: string | null) => void
+  refreshKey?: number
   onRefresh: () => void
   onOpenAsset: (assets: Asset[], index: number) => void
-  onUploadToAlbum: (albumId: string) => void
   onToast: (msg: string) => void
 }
 
-export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefresh, onOpenAsset, onUploadToAlbum, onToast }: Props) {
+export function AlbumsView({
+  albums,
+  initialAlbumId,
+  onClearInitialAlbum,
+  onActiveAlbumChange,
+  refreshKey = 0,
+  onRefresh,
+  onOpenAsset,
+  onToast,
+}: Props) {
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
   const [usePassword, setUsePassword] = useState(false)
   const [password, setPassword] = useState('')
-  const [hideFromTimeline, setHideFromTimeline] = useState(true)
 
   const [unlockTarget, setUnlockTarget] = useState<Album | null>(null)
   const [unlockPw, setUnlockPw] = useState('')
@@ -25,6 +46,39 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
 
   const [activeAlbum, setActiveAlbum] = useState<Album | null>(null)
   const [albumAssets, setAlbumAssets] = useState<Asset[]>([])
+  const activeAlbumRef = useRef<Album | null>(null)
+  activeAlbumRef.current = activeAlbum
+
+  // Album Select Mode
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    onActiveAlbumChange?.(activeAlbum ? activeAlbum.id : null)
+  }, [activeAlbum, onActiveAlbumChange])
+
+  // Immediately re-lock any locked album when leaving AlbumsView (e.g. switching tabs)
+  useEffect(() => {
+    return () => {
+      const cur = activeAlbumRef.current
+      if (cur?.isLocked) {
+        void api.lockAlbum(cur.id).catch(() => {})
+      }
+      onActiveAlbumChange?.(null)
+    }
+  }, [onActiveAlbumChange])
+
+  // Refresh open album contents when global upload completes
+  useEffect(() => {
+    if (!activeAlbum || refreshKey === 0) return
+    void api
+      .getAlbumAssets(activeAlbum.id)
+      .then((res) => {
+        setActiveAlbum(res.album)
+        setAlbumAssets(res.assets)
+      })
+      .catch(() => {})
+  }, [refreshKey])
 
   useEffect(() => {
     if (!initialAlbumId) return
@@ -35,8 +89,20 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
     }
   }, [initialAlbumId, albums])
 
+  async function leaveActiveAlbum() {
+    const cur = activeAlbum
+    setActiveAlbum(null)
+    setAlbumAssets([])
+    setSelectMode(false)
+    setSelectedIds(new Set())
+    if (cur?.isLocked) {
+      await api.lockAlbum(cur.id).catch(() => {})
+      onRefresh()
+    }
+  }
+
   async function openAlbum(al: Album) {
-    if (al.isLocked && !al.unlocked) {
+    if (al.isLocked) {
       setUnlockTarget(al)
       setUnlockPw('')
       setUnlockErr('')
@@ -46,6 +112,8 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
       const res = await api.getAlbumAssets(al.id)
       setActiveAlbum(res.album)
       setAlbumAssets(res.assets)
+      setSelectMode(false)
+      setSelectedIds(new Set())
     } catch (err) {
       if (err instanceof Error && err.message === 'album_locked') {
         setUnlockTarget(al)
@@ -65,11 +133,13 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
       await api.unlockAlbum(unlockTarget.id, unlockPw)
       const target = unlockTarget
       setUnlockTarget(null)
-      onRefresh()
+      setUnlockPw('')
       const res = await api.getAlbumAssets(target.id)
       setActiveAlbum(res.album)
       setAlbumAssets(res.assets)
-      onToast(`Unlocked "${target.name}"`)
+      setSelectMode(false)
+      setSelectedIds(new Set())
+      onRefresh()
     } catch (err) {
       setUnlockErr(err instanceof Error ? err.message : 'Incorrect password')
     }
@@ -84,13 +154,12 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
       await api.createAlbum({
         name: name.trim(),
         password: pw || undefined,
-        hideFromTimeline: pw ? hideFromTimeline : false,
+        hideFromTimeline: Boolean(pw),
       })
       setShowCreate(false)
       setName('')
       setUsePassword(false)
       setPassword('')
-      setHideFromTimeline(true)
       onRefresh()
       onToast(pw ? 'Password-locked album created' : 'Album created')
     } catch (err) {
@@ -98,20 +167,68 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
     }
   }
 
-  async function lockNow(al: Album) {
-    await api.lockAlbum(al.id)
+  async function deleteAlbum(al: Album) {
+    if (!confirm(`Delete album "${al.name}" and move its contents to Trash?`)) return
+    if (!confirm(`Are you sure? All photos and videos inside "${al.name}" will be moved to Trash (recoverable for 7 days).`)) return
+    await api.deleteAlbum(al.id, true)
     setActiveAlbum(null)
     setAlbumAssets([])
+    setSelectMode(false)
+    setSelectedIds(new Set())
     onRefresh()
-    onToast(`Locked "${al.name}"`)
+    onToast('Album and contents moved to Trash')
   }
 
-  async function deleteAlbum(al: Album) {
-    if (!confirm(`Delete album "${al.name}"? (Photos stay in your library.)`)) return
-    await api.deleteAlbum(al.id)
-    setActiveAlbum(null)
-    onRefresh()
-    onToast('Album deleted')
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  async function runAlbumBatch(action: 'favorite' | 'trash' | 'remove' | 'zip') {
+    if (!activeAlbum || selectedIds.size === 0) return
+    const ids = Array.from(selectedIds)
+    try {
+      if (action === 'zip') {
+        const res = await fetch('/api/assets/batch/zip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assetIds: ids }),
+        })
+        if (!res.ok) throw new Error('ZIP download failed')
+        const blob = await res.blob()
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `luma-${activeAlbum.name.replace(/\s+/g, '-')}.zip`
+        a.click()
+        URL.revokeObjectURL(url)
+        onToast(`Downloading ${ids.length} item(s)`)
+        return
+      }
+      if (action === 'remove') {
+        await Promise.all(ids.map((aid) => api.removeAlbumAsset(activeAlbum.id, aid)))
+        onToast(`Removed ${ids.length} item(s) from album`)
+      } else if (action === 'trash') {
+        if (!confirm(`Move ${ids.length} item(s) to Trash?`)) return
+        await api.batchAssets({ action: 'trash', assetIds: ids })
+        onToast(`Moved ${ids.length} item(s) to Trash`)
+      } else if (action === 'favorite') {
+        await api.batchAssets({ action: 'favorite', assetIds: ids })
+        onToast(`Favorited ${ids.length} item(s)`)
+      }
+      setSelectMode(false)
+      setSelectedIds(new Set())
+      const res = await api.getAlbumAssets(activeAlbum.id)
+      setActiveAlbum(res.album)
+      setAlbumAssets(res.assets)
+      onRefresh()
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Action failed')
+    }
   }
 
   if (activeAlbum) {
@@ -119,17 +236,13 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <button onClick={() => setActiveAlbum(null)} className="btn-plain p-1">
+            <button onClick={leaveActiveAlbum} className="btn-plain p-1" title="Back to Albums">
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold tracking-tight">{activeAlbum.name}</h2>
-                {activeAlbum.isLocked && (
-                  <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    🔓 Unlocked
-                  </span>
-                )}
+                {activeAlbum.isLocked && <Lock className="w-3.5 h-3.5 opacity-60" />}
               </div>
               {activeAlbum.description && (
                 <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -140,15 +253,21 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
           </div>
 
           <div className="flex items-center gap-4 text-xs">
-            <button onClick={() => onUploadToAlbum(activeAlbum.id)} className="btn-plain btn-accent py-1 inline-flex items-center gap-1.5">
-              <Upload className="w-3.5 h-3.5" /> Add Media
+            <button
+              onClick={() => {
+                if (selectMode) {
+                  setSelectMode(false)
+                  setSelectedIds(new Set())
+                } else {
+                  setSelectMode(true)
+                }
+              }}
+              className={`btn-plain py-1 inline-flex items-center gap-1 ${selectMode ? 'btn-accent' : ''}`}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>{selectMode ? 'Done' : 'Select'}</span>
             </button>
-            {activeAlbum.isLocked && (
-              <button onClick={() => lockNow(activeAlbum)} className="btn-plain py-1 inline-flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5" /> Lock Now
-              </button>
-            )}
-            <button onClick={() => deleteAlbum(activeAlbum)} className="btn-plain btn-danger p-1" title="Delete album">
+            <button onClick={() => deleteAlbum(activeAlbum)} className="btn-plain btn-danger p-1" title="Delete album and contents">
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
@@ -159,21 +278,38 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
             <FolderOpen className="w-8 h-8 mx-auto opacity-50" />
             <div className="text-sm font-medium">This album is empty</div>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Upload directly into this album or add existing photos from the Lightbox.
+              Use the top Upload button to add media directly to this album, or add existing photos from the gallery.
             </p>
           </div>
         ) : (
           <div className="justified-grid" style={{ ['--row-h' as string]: '170px' }}>
             {albumAssets.map((a, idx) => {
               const ar = a.width > 0 && a.height > 0 ? Math.min(2.6, Math.max(0.45, a.width / a.height)) : 1.333
+              const selected = selectedIds.has(a.id)
               return (
                 <div
                   key={a.id}
-                  onClick={() => onOpenAsset(albumAssets, idx)}
+                  onClick={() => (selectMode ? toggleSelect(a.id) : onOpenAsset(albumAssets, idx))}
                   className="justified-tile"
-                  style={{ ['--ar' as string]: ar }}
+                  style={{
+                    ['--ar' as string]: ar,
+                    ...(selected ? { outline: '2.5px solid #ffffff', outlineOffset: '-2.5px', boxShadow: 'inset 0 0 0 4px rgba(0,0,0,0.65)' } : {}),
+                  }}
                 >
                   <img src={`/api/assets/${a.id}/thumb?size=md`} alt={a.origName} loading="lazy" decoding="async" />
+                  {selectMode && (
+                    <div
+                      className="absolute top-1.5 left-1.5 w-5 h-5 flex items-center justify-center pointer-events-none rounded-md"
+                      style={{
+                        background: selected ? '#ffffff' : 'rgba(9, 9, 11, 0.6)',
+                        color: selected ? '#09090b' : '#ffffff',
+                        border: selected ? '1.5px solid #09090b' : '1.5px solid rgba(255, 255, 255, 0.9)',
+                        boxShadow: '0 1px 4px rgba(0, 0, 0, 0.65)',
+                      }}
+                    >
+                      {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
+                    </div>
+                  )}
                   {a.kind === 'video' && (
                     <div className="absolute bottom-1 right-1 bg-black/55 text-white px-1.5 py-0.5 text-[10px] font-mono rounded-sm">
                       ▶ {formatDuration(a.durationSec)}
@@ -182,6 +318,36 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
                 </div>
               )
             })}
+          </div>
+        )}
+
+        {/* Album Batch Action Bar */}
+        {selectMode && selectedIds.size > 0 && (
+          <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-strong px-4 py-2.5 flex items-center gap-4 text-xs shadow-2xl max-w-[calc(100vw-1.5rem)] overflow-x-auto">
+            <span className="font-semibold whitespace-nowrap">{selectedIds.size} selected</span>
+            <button onClick={() => runAlbumBatch('favorite')} title="Favorite" className="btn-plain p-1">
+              <Heart className="w-4 h-4" />
+            </button>
+            <button onClick={() => runAlbumBatch('zip')} title="Download ZIP" className="btn-plain p-1">
+              <Download className="w-4 h-4" />
+            </button>
+            <button onClick={() => runAlbumBatch('remove')} title="Remove from Album" className="btn-plain p-1 inline-flex items-center gap-1 whitespace-nowrap">
+              <FolderMinus className="w-4 h-4" />
+              <span className="hidden sm:inline">Remove</span>
+            </button>
+            <button onClick={() => runAlbumBatch('trash')} title="Move to Trash" className="btn-plain btn-danger p-1">
+              <Trash2 className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => {
+                setSelectMode(false)
+                setSelectedIds(new Set())
+              }}
+              title="Cancel"
+              className="btn-plain p-1"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
       </div>
@@ -194,7 +360,7 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
         <div>
           <h2 className="text-base font-semibold tracking-tight">Albums</h2>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Organize collections, share public links, or lock private albums with a password.
+            Organize collections or protect private albums with a password.
           </p>
         </div>
         <button onClick={() => setShowCreate(true)} className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5">
@@ -212,49 +378,43 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-          {albums.map((al) => {
-            const lockedClosed = al.isLocked && !al.unlocked
-            return (
-              <div
-                key={al.id}
-                onClick={() => openAlbum(al)}
-                className="glass rounded-3xl p-3 space-y-3 cursor-pointer hover:scale-[1.01] transition"
-              >
-                <div className="aspect-[16/10] rounded-2xl overflow-hidden relative flex items-center justify-center" style={{ background: 'var(--pill-active)' }}>
-                  {lockedClosed ? (
-                    <div
-                      className="w-full h-full flex flex-col items-center justify-center gap-2"
-                      style={{ background: 'var(--pill-active)' }}
-                    >
-                      <div className="glass-strong w-11 h-11 flex items-center justify-center">
-                        <Lock className="w-5 h-5" />
-                      </div>
-                      <span className="text-[11px] font-medium">Password Protected</span>
+          {albums.map((al) => (
+            <div
+              key={al.id}
+              onClick={() => openAlbum(al)}
+              className="glass rounded-3xl p-3 space-y-3 cursor-pointer hover:scale-[1.01] transition"
+            >
+              <div className="aspect-[16/10] rounded-2xl overflow-hidden relative flex items-center justify-center" style={{ background: 'var(--pill-active)' }}>
+                {al.isLocked ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-2" style={{ background: 'var(--pill-active)' }}>
+                    <div className="glass-strong w-11 h-11 flex items-center justify-center">
+                      <Lock className="w-5 h-5" />
                     </div>
-                  ) : al.coverAssetId ? (
-                    <img src={`/api/assets/${al.coverAssetId}/thumb`} alt={al.name} loading="lazy" className="w-full h-full object-cover" />
-                  ) : (
-                    <FolderOpen className="w-7 h-7 opacity-40" />
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between px-1.5">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold truncate">{al.name}</div>
-                    <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {lockedClosed ? 'Locked · Tap to unlock' : `${al.assetCount} item${al.assetCount === 1 ? '' : 's'}`}
-                    </div>
+                    <span className="text-[11px] font-medium">Password Protected</span>
                   </div>
-                  {al.isLocked && (
-                    <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                      {lockedClosed ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                      {lockedClosed ? 'Locked' : 'Open'}
-                    </span>
-                  )}
-                </div>
+                ) : al.coverAssetId ? (
+                  <img src={`/api/assets/${al.coverAssetId}/thumb`} alt={al.name} loading="lazy" className="w-full h-full object-cover" />
+                ) : (
+                  <FolderOpen className="w-7 h-7 opacity-40" />
+                )}
               </div>
-            )
-          })}
+
+              <div className="flex items-center justify-between px-1.5">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">{al.name}</div>
+                  <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    {al.isLocked ? 'Locked · Tap to open' : `${al.assetCount} item${al.assetCount === 1 ? '' : 's'}`}
+                  </div>
+                </div>
+                {al.isLocked && (
+                  <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <Lock className="w-3 h-3" />
+                    Locked
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -287,7 +447,7 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Album name"
-                className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
+                className="glass-input w-full px-3.5 py-2.5 rounded-xl text-base sm:text-xs outline-none"
               />
 
               <label className="flex items-center gap-2 text-xs cursor-pointer select-none pt-1">
@@ -305,7 +465,7 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
               </label>
 
               {usePassword && (
-                <div className="space-y-2.5 pt-1">
+                <div className="pt-1">
                   <input
                     required
                     type="password"
@@ -314,12 +474,8 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter album password"
-                    className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
+                    className="glass-input w-full px-3.5 py-2.5 rounded-xl text-base sm:text-xs outline-none"
                   />
-                  <label className="flex items-center gap-2 text-xs cursor-pointer select-none" style={{ color: 'var(--text-secondary)' }}>
-                    <input type="checkbox" checked={hideFromTimeline} onChange={(e) => setHideFromTimeline(e.target.checked)} />
-                    Hide items from main Photos gallery while locked
-                  </label>
                 </div>
               )}
             </div>
@@ -348,7 +504,7 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
       {/* Unlock Album Modal */}
       {unlockTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--backdrop)', backdropFilter: 'blur(18px)' }}>
-          <form onSubmit={handleUnlock} className="glass-strong rounded-3xl p-6 w-full max-w-xs space-y-4">
+          <form onSubmit={handleUnlock} autoComplete="off" className="glass-strong rounded-3xl p-6 w-full max-w-xs space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <Lock className="w-4 h-4" />
@@ -360,12 +516,14 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
             </div>
             <input
               type="password"
+              name="album_unlock_pw"
+              autoComplete="new-password"
               autoFocus
               required
               value={unlockPw}
               onChange={(e) => setUnlockPw(e.target.value)}
               placeholder="Enter album password"
-              className="glass-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
+              className="glass-input w-full px-3.5 py-2.5 rounded-xl text-base sm:text-xs outline-none"
             />
             {unlockErr && <div className="text-xs text-rose-400">{unlockErr}</div>}
             <div className="flex justify-end gap-4 text-xs">

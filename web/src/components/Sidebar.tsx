@@ -175,7 +175,7 @@ export function Sidebar({
                   style={{ color: 'var(--text-secondary)' }}
                 >
                   <div className="w-5 h-5 rounded-sm overflow-hidden shrink-0 flex items-center justify-center" style={{ background: 'var(--pill-active)' }}>
-                    {al.isLocked && !al.unlocked ? (
+                    {al.isLocked ? (
                       <Lock className="w-2.5 h-2.5" />
                     ) : al.coverAssetId ? (
                       <img src={`/api/assets/${al.coverAssetId}/thumb?size=sm`} alt="" className="w-full h-full object-cover" />
