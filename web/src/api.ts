@@ -189,7 +189,12 @@ export const api = {
   },
 
   memories: () => req<{ date: string; count: number; assets: Asset[] }>('/api/memories'),
-  cleanup: () => req<{ largest: Asset[]; nearDuplicates: Asset[] }>('/api/cleanup'),
+  cleanup: () =>
+    req<{
+      largest: Asset[]
+      nearDuplicates: Asset[]
+      duplicateGroups: { reason: string; assets: Asset[] }[]
+    }>('/api/cleanup'),
 
   listTrash: () => req<{ items: TrashItem[] }>('/api/trash'),
   restoreTrash: (id: string) => req<{ ok: boolean }>(`/api/trash/${id}/restore`, { method: 'POST' }),

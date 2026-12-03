@@ -199,7 +199,11 @@ func (p *ThumbPool) process(job ThumbJob) error {
 		if _, err2 := os.Stat(smPath); err2 != nil {
 			_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
 		}
-		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ? WHERE id = ?`, outPath, job.AssetID)
+		dhash := ComputeDHash(smPath)
+		if dhash == "" {
+			dhash = ComputeDHash(outPath)
+		}
+		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ?, dhash = COALESCE(NULLIF(dhash, ''), ?) WHERE id = ?`, outPath, dhash, job.AssetID)
 		return err
 	}
 
@@ -216,7 +220,11 @@ func (p *ThumbPool) process(job ThumbJob) error {
 			return err
 		}
 		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
-		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ?, width = COALESCE(NULLIF(width, 0), ?), height = COALESCE(NULLIF(height, 0), ?) WHERE id = ?`, outPath, w, h, job.AssetID)
+		dhash := ComputeDHash(smPath)
+		if dhash == "" {
+			dhash = ComputeDHash(outPath)
+		}
+		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ?, dhash = ?, width = COALESCE(NULLIF(width, 0), ?), height = COALESCE(NULLIF(height, 0), ?) WHERE id = ?`, outPath, dhash, w, h, job.AssetID)
 		return err
 
 	case "video":
@@ -253,7 +261,11 @@ func (p *ThumbPool) process(job ThumbJob) error {
 			}
 		}
 		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
-		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, duration_sec = ? WHERE id = ?`, outPath, dur, job.AssetID)
+		dhash := ComputeDHash(smPath)
+		if dhash == "" {
+			dhash = ComputeDHash(outPath)
+		}
+		_, err := p.db.Exec(`UPDATE assets SET thumb_path = ?, dhash = ?, duration_sec = ? WHERE id = ?`, outPath, dhash, dur, job.AssetID)
 		return err
 	}
 	return nil
@@ -372,4 +384,68 @@ func applyOrientation(src image.Image, orient int) image.Image {
 	default:
 		return src
 	}
+}
+
+// ComputeDHash computes a 64-bit difference hash (9x8 grayscale grid) as a 16-char hex string.
+func ComputeDHash(imgPath string) string {
+	if imgPath == "" {
+		return ""
+	}
+	f, err := os.Open(imgPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	src, _, err := image.Decode(f)
+	if err != nil {
+		return ""
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 9 || h < 8 {
+		return ""
+	}
+
+	var grid [8][9]uint32
+	for gy := 0; gy < 8; gy++ {
+		y0 := b.Min.Y + (gy*h)/8
+		y1 := b.Min.Y + ((gy+1)*h)/8
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
+		for gx := 0; gx < 9; gx++ {
+			x0 := b.Min.X + (gx*w)/9
+			x1 := b.Min.X + ((gx+1)*w)/9
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			var sum uint64
+			var count uint64
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					r, g, bl, _ := src.At(x, y).RGBA()
+					// Standard Rec.601 luma
+					luma := (299*uint64(r) + 587*uint64(g) + 114*uint64(bl)) / 1000
+					sum += luma
+					count++
+				}
+			}
+			if count > 0 {
+				grid[gy][gx] = uint32(sum / count)
+			}
+		}
+	}
+
+	var hash uint64
+	var bit uint
+	for gy := 0; gy < 8; gy++ {
+		for gx := 0; gx < 8; gx++ {
+			if grid[gy][gx] < grid[gy][gx+1] {
+				hash |= 1 << bit
+			}
+			bit++
+		}
+	}
+	return fmt.Sprintf("%016x", hash)
 }

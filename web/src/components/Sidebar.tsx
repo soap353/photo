@@ -67,7 +67,7 @@ export function Sidebar({
 
   return (
     <aside
-      className={`hidden sm:flex flex-col shrink-0 border-r transition-all duration-200 select-none ${
+      className={`hidden sm:flex flex-col shrink-0 border-r sm:sticky sm:top-[53px] sm:h-[calc(100vh-53px)] sm:self-start transition-all duration-200 select-none ${
         collapsed ? 'w-14' : 'w-56'
       }`}
       style={{ borderColor: 'var(--line-color)', background: 'var(--canvas-bg)' }}

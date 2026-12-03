@@ -620,7 +620,7 @@ function LumaApp() {
       />
 
       {/* Immich-Inspired Top Bar: Logo + Integrated Search/Filter + Zoom + Upload */}
-      <header className="sticky top-0 z-30 border-b px-4 sm:px-6" style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}>
+      <header className="sticky top-0 z-30 border-b px-4 sm:px-6 sm:h-[53px] flex flex-col justify-center" style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}>
         <div className="py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 shrink-0">
             <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => handleSidebarNavigate('photos')} />

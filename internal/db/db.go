@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS assets (
 	is_favorite        INTEGER NOT NULL DEFAULT 0,
 	live_video_id      TEXT NOT NULL DEFAULT '',
 	sprite_path        TEXT NOT NULL DEFAULT '',
+	dhash              TEXT NOT NULL DEFAULT '',
 	deleted_at         DATETIME,
 	created_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -126,6 +127,7 @@ func migrate(conn *sql.DB) error {
 	alters := []string{
 		`ALTER TABLE assets ADD COLUMN live_video_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE assets ADD COLUMN sprite_path TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN dhash TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE assets ADD COLUMN deleted_at DATETIME`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at)`,
 	}

@@ -7,17 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/bits"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/soap353/photo/internal/auth"
 	"github.com/soap353/photo/internal/db"
+	"github.com/soap353/photo/internal/media"
 )
 
 func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
@@ -333,28 +337,252 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 
 // --- Cleanup Manager (Largest Files & Near-Duplicates) ---
 
+type duplicateGroup struct {
+	Reason string     `json:"reason"`
+	Assets []AssetDTO `json:"assets"`
+}
+
 func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 	largest, _ := s.queryAssets(`
 		SELECT ` + assetColsA + `
 		FROM assets a WHERE a.deleted_at IS NULL ORDER BY a.size_bytes DESC LIMIT 20`)
 
-	// Near-duplicates: same orig_name (case-insensitive) OR identical non-zero file size
-	nearDupes, _ := s.queryAssets(`
-		SELECT ` + assetColsA + `
-		FROM assets a
-		WHERE a.deleted_at IS NULL AND (
-			LOWER(a.orig_name) IN (
-				SELECT LOWER(orig_name) FROM assets WHERE deleted_at IS NULL GROUP BY LOWER(orig_name) HAVING COUNT(*) > 1
-			)
-			OR a.size_bytes IN (
-				SELECT size_bytes FROM assets WHERE deleted_at IS NULL AND size_bytes > 10240 GROUP BY size_bytes HAVING COUNT(*) > 1
-			)
-		)
-		ORDER BY a.size_bytes DESC, LOWER(a.orig_name) ASC LIMIT 40`)
+	// Lazily backfill missing dhash values from existing small thumbnails (up to 500 per scan)
+	type backfillRow struct {
+		id        string
+		thumbPath string
+	}
+	var toBackfill []backfillRow
+	if rows, err := s.db.Query(`SELECT id, thumb_path FROM assets WHERE deleted_at IS NULL AND dhash = '' AND thumb_path != '' AND kind IN ('image', 'video') LIMIT 500`); err == nil {
+		for rows.Next() {
+			var br backfillRow
+			if rows.Scan(&br.id, &br.thumbPath) == nil {
+				toBackfill = append(toBackfill, br)
+			}
+		}
+		rows.Close()
+	}
+	for _, br := range toBackfill {
+		smPath := strings.TrimSuffix(br.thumbPath, ".jpg") + "_sm.jpg"
+		dh := media.ComputeDHash(smPath)
+		if dh == "" {
+			dh = media.ComputeDHash(br.thumbPath)
+		}
+		if dh != "" {
+			_, _ = s.db.Exec(`UPDATE assets SET dhash = ? WHERE id = ?`, dh, br.id)
+		}
+	}
+
+	// Scan all non-deleted assets for visual + metadata duplicates
+	type scanItem struct {
+		id       string
+		kind     string
+		origName string
+		size     int64
+		width    int
+		height   int
+		hash     uint64
+		hasHash  bool
+	}
+	var items []scanItem
+	if rows, err := s.db.Query(`SELECT id, kind, orig_name, size_bytes, width, height, dhash FROM assets WHERE deleted_at IS NULL`); err == nil {
+		for rows.Next() {
+			var it scanItem
+			var dhStr string
+			if rows.Scan(&it.id, &it.kind, &it.origName, &it.size, &it.width, &it.height, &dhStr) == nil {
+				if len(dhStr) == 16 {
+					if v, perr := strconv.ParseUint(dhStr, 16, 64); perr == nil {
+						it.hash = v
+						it.hasHash = true
+					}
+				}
+				items = append(items, it)
+			}
+		}
+		rows.Close()
+	}
+
+	type rawGroup struct {
+		reason  string
+		indices []int
+		wasted  int64
+	}
+	var rawGroups []rawGroup
+	grouped := make([]bool, len(items))
+
+	// 1. Visual similarity clustering via dHash (Hamming distance <= 5 + compatible aspect ratio)
+	var hashedIdx []int
+	for i, it := range items {
+		if it.hasHash && (it.kind == "image" || it.kind == "video") {
+			hashedIdx = append(hashedIdx, i)
+		}
+	}
+	parent := make([]int, len(hashedIdx))
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[rb] = ra
+		}
+	}
+	maxDist := make([]int, len(hashedIdx))
+	for a := 0; a < len(hashedIdx); a++ {
+		ia := items[hashedIdx[a]]
+		for b := a + 1; b < len(hashedIdx); b++ {
+			ib := items[hashedIdx[b]]
+			if ia.kind != ib.kind {
+				continue
+			}
+			if ia.width > 0 && ia.height > 0 && ib.width > 0 && ib.height > 0 {
+				arA := float64(ia.width) / float64(ia.height)
+				arB := float64(ib.width) / float64(ib.height)
+				if math.Abs(arA-arB) > 0.18 {
+					continue
+				}
+			}
+			dist := bits.OnesCount64(ia.hash ^ ib.hash)
+			if dist <= 5 {
+				union(a, b)
+				ra := find(a)
+				if dist > maxDist[ra] {
+					maxDist[ra] = dist
+				}
+			}
+		}
+	}
+	clusters := make(map[int][]int)
+	for pos := range hashedIdx {
+		r := find(pos)
+		clusters[r] = append(clusters[r], hashedIdx[pos])
+	}
+	for r, idxs := range clusters {
+		if len(idxs) < 2 {
+			continue
+		}
+		for _, idx := range idxs {
+			grouped[idx] = true
+		}
+		reason := "Visually similar"
+		if maxDist[r] <= 1 {
+			reason = "Visually identical"
+		}
+		rawGroups = append(rawGroups, rawGroup{reason: reason, indices: idxs})
+	}
+
+	// 2. Identical non-trivial file size (> 10 KB) among remaining items
+	bySize := make(map[int64][]int)
+	for i, it := range items {
+		if !grouped[i] && it.size > 10240 {
+			bySize[it.size] = append(bySize[it.size], i)
+		}
+	}
+	for _, idxs := range bySize {
+		if len(idxs) < 2 {
+			continue
+		}
+		for _, idx := range idxs {
+			grouped[idx] = true
+		}
+		rawGroups = append(rawGroups, rawGroup{reason: "Same file size", indices: idxs})
+	}
+
+	// 3. Identical filename (case-insensitive) among remaining items
+	byName := make(map[string][]int)
+	for i, it := range items {
+		if !grouped[i] && it.origName != "" {
+			key := strings.ToLower(it.origName)
+			byName[key] = append(byName[key], i)
+		}
+	}
+	for _, idxs := range byName {
+		if len(idxs) < 2 {
+			continue
+		}
+		for _, idx := range idxs {
+			grouped[idx] = true
+		}
+		rawGroups = append(rawGroups, rawGroup{reason: "Same filename", indices: idxs})
+	}
+
+	// Sort each group so highest-resolution / largest copy is first ("Best"), compute wasted space
+	for gi := range rawGroups {
+		idxs := rawGroups[gi].indices
+		sort.Slice(idxs, func(a, b int) bool {
+			ia, ib := items[idxs[a]], items[idxs[b]]
+			pxA, pxB := ia.width*ia.height, ib.width*ib.height
+			if pxA != pxB {
+				return pxA > pxB
+			}
+			return ia.size > ib.size
+		})
+		var total int64
+		for _, idx := range idxs {
+			total += items[idx].size
+		}
+		rawGroups[gi].wasted = total - items[idxs[0]].size
+	}
+	sort.Slice(rawGroups, func(a, b int) bool {
+		return rawGroups[a].wasted > rawGroups[b].wasted
+	})
+	if len(rawGroups) > 50 {
+		rawGroups = rawGroups[:50]
+	}
+
+	// Hydrate full Asset objects in one batched query
+	idSet := make(map[string]struct{})
+	var allIDs []string
+	for _, g := range rawGroups {
+		for _, idx := range g.indices {
+			id := items[idx].id
+			if _, ok := idSet[id]; !ok {
+				idSet[id] = struct{}{}
+				allIDs = append(allIDs, id)
+			}
+		}
+	}
+
+	byID := make(map[string]AssetDTO, len(allIDs))
+	if len(allIDs) > 0 {
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(allIDs)), ",")
+		args := make([]any, len(allIDs))
+		for i, id := range allIDs {
+			args[i] = id
+		}
+		hydrated, _ := s.queryAssets(`SELECT `+assetColsA+` FROM assets a WHERE a.id IN (`+placeholders+`)`, args...)
+		for _, a := range hydrated {
+			byID[a.ID] = a
+		}
+	}
+
+	groups := make([]duplicateGroup, 0, len(rawGroups))
+	nearDupes := make([]AssetDTO, 0)
+	for _, g := range rawGroups {
+		grpAssets := make([]AssetDTO, 0, len(g.indices))
+		for _, idx := range g.indices {
+			if a, ok := byID[items[idx].id]; ok {
+				grpAssets = append(grpAssets, a)
+				nearDupes = append(nearDupes, a)
+			}
+		}
+		if len(grpAssets) >= 2 {
+			groups = append(groups, duplicateGroup{Reason: g.reason, Assets: grpAssets})
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"largest":        largest,
-		"nearDuplicates": nearDupes,
+		"largest":         largest,
+		"nearDuplicates":  nearDupes,
+		"duplicateGroups": groups,
 	})
 }
 
