@@ -1,15 +1,19 @@
 package tlsutil
 
 import (
+	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -192,4 +196,105 @@ func writePEM(path, typ string, der []byte, perm os.FileMode) error {
 	}
 	defer f.Close()
 	return pem.Encode(f, &pem.Block{Type: typ, Bytes: der})
+}
+
+type peekConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (p *peekConn) Read(b []byte) (int, error) {
+	return p.r.Read(b)
+}
+
+type autoRedirectTLSListener struct {
+	inner  net.Listener
+	tlsCfg *tls.Config
+	connCh chan net.Conn
+	errCh  chan error
+	done   chan struct{}
+}
+
+// NewAutoRedirectTLSListener wraps a TCP listener so TLS connections are served via HTTPS
+// while plain HTTP connections on the same port receive a 301 redirect to https://.
+func NewAutoRedirectTLSListener(inner net.Listener, tlsCfg *tls.Config) net.Listener {
+	ln := &autoRedirectTLSListener{
+		inner:  inner,
+		tlsCfg: tlsCfg,
+		connCh: make(chan net.Conn, 32),
+		errCh:  make(chan error, 1),
+		done:   make(chan struct{}),
+	}
+	go ln.acceptLoop()
+	return ln
+}
+
+func (l *autoRedirectTLSListener) acceptLoop() {
+	for {
+		c, err := l.inner.Accept()
+		if err != nil {
+			select {
+			case l.errCh <- err:
+			default:
+			}
+			return
+		}
+		go l.handleConn(c)
+	}
+}
+
+func (l *autoRedirectTLSListener) handleConn(c net.Conn) {
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	br := bufio.NewReader(c)
+	b, err := br.Peek(1)
+	if err != nil {
+		_ = c.Close()
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+
+	if b[0] == 0x16 {
+		// TLS ClientHello
+		tc := tls.Server(&peekConn{Conn: c, r: br}, l.tlsCfg)
+		select {
+		case l.connCh <- tc:
+		case <-l.done:
+			_ = tc.Close()
+		}
+		return
+	}
+
+	// Plain HTTP request sent to HTTPS port -> send 301 redirect to https://
+	req, err := http.ReadRequest(br)
+	if err == nil && req.Host != "" {
+		target := "https://" + req.Host + req.URL.RequestURI()
+		_, _ = io.WriteString(c, "HTTP/1.1 301 Moved Permanently\r\nLocation: "+target+"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+	} else {
+		_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+	}
+	_ = c.Close()
+}
+
+func (l *autoRedirectTLSListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.connCh:
+		return c, nil
+	case err := <-l.errCh:
+		return nil, err
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *autoRedirectTLSListener) Close() error {
+	select {
+	case <-l.done:
+	default:
+		close(l.done)
+	}
+	return l.inner.Close()
+}
+
+func (l *autoRedirectTLSListener) Addr() net.Addr {
+	return l.inner.Addr()
 }

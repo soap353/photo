@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -133,7 +135,19 @@ func main() {
 	}
 
 	if useTLS {
-		err = httpServer.ListenAndServeTLS(certPath, keyPath)
+		cert, loadErr := tls.LoadX509KeyPair(certPath, keyPath)
+		if loadErr != nil {
+			log.Fatalf("load TLS cert failed: %v", loadErr)
+		}
+		rawLn, listenErr := net.Listen("tcp", addr)
+		if listenErr != nil {
+			log.Fatalf("listen error: %v", listenErr)
+		}
+		tlsCfg := &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			NextProtos:   []string{"h2", "http/1.1"},
+		}
+		err = httpServer.Serve(tlsutil.NewAutoRedirectTLSListener(rawLn, tlsCfg))
 	} else {
 		err = httpServer.ListenAndServe()
 	}
