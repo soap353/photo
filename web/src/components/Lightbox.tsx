@@ -79,6 +79,11 @@ export function Lightbox({
   const activeImgRef = useRef<HTMLImageElement | null>(null)
   const [swipeDx, setSwipeDx] = useState(0)
   const [dismissDy, setDismissDy] = useState(0)
+  const [isDismissing, setIsDismissing] = useState(false)
+  const swipeDxRef = useRef(0)
+  const dismissDyRef = useRef(0)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const backdropRef = useRef<HTMLDivElement | null>(null)
   const [dismissAnim, setDismissAnim] = useState<{ dy: number; scale: number; closing: boolean; ms: number } | null>(null)
   const [animTarget, setAnimTarget] = useState<{ dx: number; nextIndex: number | null; ms: number } | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -129,10 +134,10 @@ export function Lightbox({
     }
   }, [])
 
-  // Preload thumbnails and full-res images for nearby items in the Lightbox sequence (±3)
+  // Preload thumbnails immediately (±3) and debounce full-res preloads (±2) so rapid swiping doesn't clog HTTP/1.1
   useEffect(() => {
-    const offsets = [1, -1, 2, -2, 3, -3]
-    for (const off of offsets) {
+    const thumbOffsets = [1, -1, 2, -2, 3, -3]
+    for (const off of thumbOffsets) {
       const a = assets[index + off]
       if (a && (a.kind === 'image' || a.hasThumb)) {
         void getOrFetchCachedMedia(`/api/assets/${a.id}/thumb?size=md&v=${a.hasThumb ? 1 : 0}`)
@@ -140,20 +145,27 @@ export function Lightbox({
     }
     if (asset?.kind === 'image' && !imgLoaded && !imgFallback) return
     const imgs: HTMLImageElement[] = []
-    for (const off of offsets) {
-      const a = assets[index + off]
-      if (a && a.kind === 'image') {
-        if (isRemoteConnection() && a.sizeBytes > 0 && a.sizeBytes < MAX_REMOTE_FILE_BYTES) {
-          void getOrFetchSessionFile(`/api/assets/${a.id}/file`)
-        } else {
-          const im = new Image()
-          im.decoding = 'async'
-          im.src = `/api/assets/${a.id}/file`
-          imgs.push(im)
+    const timer = window.setTimeout(() => {
+      const fullOffsets = [1, -1, 2, -2]
+      for (const off of fullOffsets) {
+        const a = assets[index + off]
+        if (a && a.kind === 'image') {
+          if (isRemoteConnection() && a.sizeBytes > 0 && a.sizeBytes < MAX_REMOTE_FILE_BYTES) {
+            void getOrFetchSessionFile(`/api/assets/${a.id}/file`)
+          } else {
+            const im = new Image()
+            im.decoding = 'async'
+            im.src = `/api/assets/${a.id}/file`
+            imgs.push(im)
+          }
         }
       }
-    }
+    }, 160)
     return () => {
+      window.clearTimeout(timer)
+      for (const im of imgs) {
+        if (!im.complete) im.src = ''
+      }
       imgs.length = 0
     }
   }, [index, assets, imgLoaded, imgFallback, asset?.kind])
@@ -186,6 +198,35 @@ export function Lightbox({
     return {
       vx: (last.x - first.x) / dt,
       vy: (last.y - first.y) / dt,
+    }
+  }
+
+  function applySwipeDrag(dx: number) {
+    swipeDxRef.current = dx
+    dismissDyRef.current = 0
+    const tr = trackRef.current
+    if (tr) {
+      tr.style.transition = 'none'
+      tr.style.transform = `translate3d(${dx}px, 0, 0)`
+    }
+  }
+
+  function applyDismissDrag(dy: number) {
+    dismissDyRef.current = dy
+    swipeDxRef.current = 0
+    const h = window.innerHeight || 800
+    const progress = Math.min(1, Math.abs(dy) / (h * 0.45))
+    const scale = Math.max(0.42, 1 - progress * 0.52)
+    const bgOp = Math.max(0, 1 - progress * 1.15)
+    const tr = trackRef.current
+    if (tr) {
+      tr.style.transition = 'none'
+      tr.style.transform = `translate3d(0, ${dy}px, 0) scale(${scale})`
+    }
+    const bg = backdropRef.current
+    if (bg) {
+      bg.style.transition = 'none'
+      bg.style.opacity = String(bgOp)
     }
   }
 
@@ -248,6 +289,7 @@ export function Lightbox({
     }
     if (animTarget) {
       const committed = animTarget.nextIndex
+      swipeDxRef.current = 0
       setAnimTarget(null)
       setSwipeDx(0)
       if (committed !== null) {
@@ -265,13 +307,25 @@ export function Lightbox({
     }
     const step = getSlideStep()
     const targetDx = nextIndex === null ? 0 : nextIndex > baseIndex ? -step : step
-    const remaining = Math.abs(targetDx - swipeDx)
+    const remaining = Math.abs(targetDx - swipeDxRef.current)
     const speed = Math.max(1.1, Math.abs(vx) * 1.15)
     const ms = nextIndex === null ? 210 : Math.round(Math.max(115, Math.min(250, remaining / speed)))
+    swipeDxRef.current = targetDx
+    const tr = trackRef.current
+    if (tr) {
+      const ease = nextIndex === null ? 'cubic-bezier(0.22, 1.15, 0.36, 1)' : 'cubic-bezier(0.16, 1, 0.3, 1)'
+      tr.style.transition = `transform ${ms}ms ${ease}`
+      tr.style.transform = `translate3d(${targetDx}px, 0, 0)`
+    }
     setAnimTarget({ dx: targetDx, nextIndex, ms })
     setSwipeDx(targetDx)
     animTimer.current = window.setTimeout(() => {
       animTimer.current = null
+      swipeDxRef.current = 0
+      if (trackRef.current) {
+        trackRef.current.style.transition = 'none'
+        trackRef.current.style.transform = 'translate3d(0px, 0, 0)'
+      }
       setAnimTarget(null)
       setSwipeDx(0)
       if (nextIndex !== null) {
@@ -294,6 +348,7 @@ export function Lightbox({
       const targetY = dir * (vh * 0.72)
       const remaining = Math.max(80, Math.abs(targetY - rawDy))
       const ms = Math.round(Math.max(120, Math.min(240, remaining / Math.max(0.9, Math.abs(vy) * 1.1))))
+      dismissDyRef.current = targetY
       setDismissAnim({ dy: targetY, scale: 0.3, closing: true, ms })
       setDismissDy(targetY)
       dismissTimer.current = window.setTimeout(() => {
@@ -302,12 +357,25 @@ export function Lightbox({
       }, ms)
     } else if (rawDy !== 0) {
       const ms = 220
+      dismissDyRef.current = 0
+      if (trackRef.current) {
+        trackRef.current.style.transition = `transform ${ms}ms cubic-bezier(0.22, 1.18, 0.36, 1)`
+        trackRef.current.style.transform = 'translate3d(0, 0, 0) scale(1)'
+      }
+      if (backdropRef.current) {
+        backdropRef.current.style.transition = `opacity ${ms}ms ease-out`
+        backdropRef.current.style.opacity = '1'
+      }
       setDismissAnim({ dy: 0, scale: 1, closing: false, ms })
       setDismissDy(0)
       dismissTimer.current = window.setTimeout(() => {
         dismissTimer.current = null
         setDismissAnim(null)
+        setIsDismissing(false)
       }, ms)
+    } else {
+      dismissDyRef.current = 0
+      setIsDismissing(false)
     }
   }
 
@@ -448,11 +516,10 @@ export function Lightbox({
           if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
           setDismissAnim(null)
         }
-        setSwipeDx(0)
-        setDismissDy(rawDy)
+        if (!isDismissing) setIsDismissing(true)
+        applyDismissDrag(rawDy)
       } else if (swipeOrigin.current.axis === 'x') {
-        setDismissDy(0)
-        setSwipeDx(applyDragResistance(rawDx))
+        applySwipeDrag(applyDragResistance(rawDx))
       }
     }
   }
@@ -467,7 +534,7 @@ export function Lightbox({
       animateTo(index + 1, index, vx)
     } else if (shouldAdvance && !dirLeft && index > 0) {
       animateTo(index - 1, index, vx)
-    } else if (swipeDx !== 0) {
+    } else if (swipeDxRef.current !== 0) {
       animateTo(null, index, vx)
     }
   }
@@ -682,11 +749,10 @@ export function Lightbox({
               if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
               setDismissAnim(null)
             }
-            setSwipeDx(0)
-            setDismissDy(rawDy)
+            if (!isDismissing) setIsDismissing(true)
+            applyDismissDrag(rawDy)
           } else if (touchOrigin.current.axis === 'x') {
-            setDismissDy(0)
-            setSwipeDx(applyDragResistance(rawDx))
+            applySwipeDrag(applyDragResistance(rawDx))
           }
         }
       }}
@@ -720,11 +786,11 @@ export function Lightbox({
           }
           lastTapRef.current = now
         }
-        if (!touchOrigin.current || zoom > 1) {
+        if (!touchOrigin.current || zoomRef.current > 1) {
           touchOrigin.current = null
           setTouchStartX(null)
-          if (swipeDx !== 0) animateTo(null)
-          if (dismissDy !== 0) finishVerticalDismiss(dismissDy, 0)
+          if (swipeDxRef.current !== 0) animateTo(null)
+          if (dismissDyRef.current !== 0) finishVerticalDismiss(dismissDyRef.current, 0)
           return
         }
         const origin = touchOrigin.current
@@ -739,12 +805,11 @@ export function Lightbox({
         }
       }}
     >
-      {/* Smooth-fading backdrop behind everything so vertical dismiss fades background without fading the media until fly-out */}
+      {/* Smooth-fading backdrop behind everything (no GPU blur on mobile via .luma-backdrop) */}
       <div
-        className="fixed inset-0 pointer-events-none"
+        ref={backdropRef}
+        className="fixed inset-0 pointer-events-none luma-backdrop"
         style={{
-          background: 'var(--backdrop)',
-          backdropFilter: 'blur(24px)',
           opacity: stageBackdropOpacity,
           transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'none',
         }}
@@ -913,6 +978,7 @@ export function Lightbox({
           )}
 
           <div
+            ref={trackRef}
             className="relative w-full h-full"
             style={{
               transform: flyStyle
@@ -934,14 +1000,14 @@ export function Lightbox({
                         animTarget.nextIndex === null ? 'cubic-bezier(0.22, 1.15, 0.36, 1)' : 'cubic-bezier(0.16, 1, 0.3, 1)'
                       }`
                     : 'none',
-              willChange: flyingIn || animTarget || swipeDx !== 0 || dismissDy !== 0 || dismissAnim ? 'transform' : undefined,
+              willChange: flyingIn || animTarget || swipeDx !== 0 || isDismissing || dismissAnim ? 'transform' : undefined,
             }}
           >
             {([-1, 0, 1] as const).map((offset) => {
               const slideAsset = assets[index + offset]
               if (!slideAsset) return null
               const isCurrent = offset === 0
-              if (!isCurrent && (dismissDy !== 0 || dismissAnim !== null)) return null
+              if (!isCurrent && (isDismissing || dismissDy !== 0 || dismissAnim !== null)) return null
               return (
                 <div
                   key={slideAsset.id}

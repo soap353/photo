@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Check, Heart } from 'lucide-react'
 import { Asset, formatDuration, onFirstVideoFrame } from '../api'
 import { getCachedSync, warmThumbCache } from '../utils/mediaCache'
@@ -75,7 +75,7 @@ function isAnimatedImage(asset: Asset): boolean {
   )
 }
 
-export function MediaTile({
+export const MediaTile = memo(function MediaTile({
   asset,
   useSmallThumb,
   compactOverlay,
@@ -252,4 +252,12 @@ export function MediaTile({
       )}
     </div>
   )
-}
+}, (prev, next) =>
+  prev.asset.id === next.asset.id &&
+  prev.asset.hasThumb === next.asset.hasThumb &&
+  prev.asset.isFavorite === next.asset.isFavorite &&
+  prev.useSmallThumb === next.useSmallThumb &&
+  prev.compactOverlay === next.compactOverlay &&
+  prev.selectMode === next.selectMode &&
+  prev.selected === next.selected
+)

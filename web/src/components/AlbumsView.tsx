@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
-  Check,
   CheckSquare,
   Download,
   FolderMinus,
@@ -12,8 +11,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { Album, api, Asset, formatDuration } from '../api'
+import { Album, api, Asset } from '../api'
 import { OriginRect } from './Lightbox'
+import { MediaTile } from './MediaTile'
 import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
 import { usePinchGalleryZoom } from '../hooks/usePinchGalleryZoom'
 import { enqueueRemoteSmallFiles } from '../utils/mediaCache'
@@ -316,49 +316,25 @@ export function AlbumsView({
             className="justified-grid"
             style={{ ['--row-h' as string]: `${rowHeight}px` }}
           >
-            {albumAssets.map((a, idx) => {
-              const ar = a.width > 0 && a.height > 0 ? Math.min(2.6, Math.max(0.45, a.width / a.height)) : 1.333
-              const selected = selectedIds.has(a.id)
-              return (
-                <div
-                  key={a.id}
-                  data-asset-id={a.id}
-                  onClick={(e) => {
-                    if (selectMode) {
-                      toggleSelect(a.id)
-                    } else {
-                      const r = e.currentTarget.getBoundingClientRect()
-                      onOpenAsset(albumAssets, idx, { left: r.left, top: r.top, width: r.width, height: r.height })
-                    }
-                  }}
-                  className="justified-tile"
-                  style={{
-                    ['--ar' as string]: ar,
-                    ...(selected ? { outline: '2.5px solid #ffffff', outlineOffset: '-2.5px', boxShadow: 'inset 0 0 0 4px rgba(0,0,0,0.65)' } : {}),
-                  }}
-                >
-                  <img src={`/api/assets/${a.id}/thumb?size=md`} alt={a.origName} loading="lazy" decoding="async" />
-                  {selectMode && (
-                    <div
-                      className="absolute top-1.5 left-1.5 w-5 h-5 flex items-center justify-center pointer-events-none rounded-md"
-                      style={{
-                        background: selected ? '#ffffff' : 'rgba(9, 9, 11, 0.6)',
-                        color: selected ? '#09090b' : '#ffffff',
-                        border: selected ? '1.5px solid #09090b' : '1.5px solid rgba(255, 255, 255, 0.9)',
-                        boxShadow: '0 1px 4px rgba(0, 0, 0, 0.65)',
-                      }}
-                    >
-                      {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
-                    </div>
-                  )}
-                  {a.kind === 'video' && (
-                    <div className="absolute bottom-1 right-1 bg-black/55 text-white px-1.5 py-0.5 text-[10px] font-mono rounded-sm">
-                      ▶ {formatDuration(a.durationSec)}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
+            {albumAssets.map((a, idx) => (
+              <MediaTile
+                key={a.id}
+                asset={a}
+                useSmallThumb={rowHeight <= 145}
+                compactOverlay={rowHeight < 110}
+                selectMode={selectMode}
+                selected={selectedIds.has(a.id)}
+                onClick={(e) => {
+                  if (selectMode) {
+                    toggleSelect(a.id)
+                  } else {
+                    const r = e.currentTarget.getBoundingClientRect()
+                    onOpenAsset(albumAssets, idx, { left: r.left, top: r.top, width: r.width, height: r.height })
+                  }
+                }}
+                onLongPress={() => {}}
+              />
+            ))}
           </div>
         )}
 

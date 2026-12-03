@@ -68,6 +68,25 @@ button, a {
   box-shadow: none;
 }
 
+.luma-backdrop {
+  background: var(--backdrop);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+
+/* Disable expensive GPU backdrop-filter blur on mobile for 60-120fps scrolling & gestures */
+@media (max-width: 639px) {
+  .glass-strong {
+    background: var(--canvas-bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .luma-backdrop {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
 .divide-y > :not(:first-child) {
   border-top-color: var(--glass-border);
 }
@@ -153,7 +172,7 @@ button, a {
   max-width: 100%;
   content-visibility: auto;
   contain-intrinsic-size: auto 160px;
-  contain: layout paint;
+  contain: layout style paint;
   cursor: pointer;
 }
 
@@ -162,11 +181,15 @@ button, a {
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 180ms ease;
 }
 
-.justified-tile:hover img {
-  transform: scale(1.03);
+@media (hover: hover) {
+  .justified-tile img {
+    transition: transform 180ms ease;
+  }
+  .justified-tile:hover img {
+    transform: scale(1.03);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

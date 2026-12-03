@@ -20,6 +20,7 @@ export function usePinchGalleryZoom(
 
     let startDist: number | null = null
     let startH = rowHRef.current
+    let pendingH: number | null = null
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 2) {
@@ -28,11 +29,12 @@ export function usePinchGalleryZoom(
           e.touches[0].clientY - e.touches[1].clientY
         )
         startH = rowHRef.current
+        pendingH = null
       }
     }
 
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 2 && startDist && onChangeRef.current) {
+      if (e.touches.length === 2 && startDist) {
         e.preventDefault()
         const dist = Math.hypot(
           e.touches[0].clientX - e.touches[1].clientX,
@@ -40,13 +42,19 @@ export function usePinchGalleryZoom(
         )
         const ratio = dist / Math.max(1, startDist)
         const next = Math.min(maxRowH, Math.max(minRowH, Math.round(startH * ratio)))
-        onChangeRef.current(next)
+        pendingH = next
+        el.style.setProperty('--row-h', `${next}px`)
       }
     }
 
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) {
         startDist = null
+        if (pendingH !== null) {
+          const commit = pendingH
+          pendingH = null
+          onChangeRef.current?.(commit)
+        }
       }
     }
 
