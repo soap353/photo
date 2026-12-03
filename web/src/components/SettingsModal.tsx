@@ -554,16 +554,6 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
                       </code>
                     ))}
                   </div>
-                  {status.hasCACert && (
-                    <div className="pt-2 space-y-1">
-                      <a href="/ca.crt" download="luma-ca.crt" className="btn-plain btn-accent text-xs inline-flex items-center gap-1.5">
-                        Download Luma Root CA Certificate (for "Connection is secure")
-                      </a>
-                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        Install &amp; trust once on your PC/phone (Windows: Trusted Root CAs · iOS: Profile → Certificate Trust Settings · Android: CA Certificate) for a green padlock with no warning.
-                      </div>
-                    </div>
-                  )}
                 </div>
               </section>
 

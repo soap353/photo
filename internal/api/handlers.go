@@ -32,8 +32,6 @@ type Server struct {
 	events      *eventHub
 	buildCommit string
 	onControl   func(action string)
-	tlsEnabled  bool
-	caCertPath  string
 	vaultMu     sync.RWMutex
 	vaultKeys   map[string][]byte
 }
@@ -65,16 +63,10 @@ func (s *Server) SetControlHandler(fn func(action string)) {
 	s.onControl = fn
 }
 
-func (s *Server) SetTLSInfo(enabled bool, caCertPath string) {
-	s.tlsEnabled = enabled
-	s.caCertPath = caCertPath
-}
-
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	// Public status & auth endpoints
-	mux.HandleFunc("GET /ca.crt", s.handleDownloadCACert)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("POST /api/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
@@ -178,9 +170,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"authMode":      mode,
 		"authenticated": authed,
 		"hasFFmpeg":     s.thumbs.HasFFmpeg(),
-		"lanUrls":       LANURLs(s.port, s.tlsEnabled),
-		"https":         s.tlsEnabled,
-		"hasCACert":     s.caCertPath != "",
+		"lanUrls":       LANURLs(s.port),
 		"stats": map[string]any{
 			"total":  totalAssets,
 			"photos": totalPhotos,
@@ -1304,21 +1294,11 @@ func (s *Server) handleDeleteExternal(w http.ResponseWriter, r *http.Request) {
 
 // --- Helpers ---
 
-func (s *Server) handleDownloadCACert(w http.ResponseWriter, r *http.Request) {
-	if s.caCertPath == "" {
-		writeErr(w, http.StatusNotFound, "no local CA certificate configured")
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-	w.Header().Set("Content-Disposition", `attachment; filename="luma-ca.crt"`)
-	http.ServeFile(w, r, s.caCertPath)
-}
-
-func LANIPs() []net.IP {
-	ips := []net.IP{}
+func LANURLs(port int) []string {
+	urls := []string{}
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return ips
+		return urls
 	}
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
@@ -1337,20 +1317,8 @@ func LANIPs() []net.IP {
 			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
 				continue
 			}
-			ips = append(ips, ip4)
+			urls = append(urls, fmt.Sprintf("http://%s:%d", ip4.String(), port))
 		}
-	}
-	return ips
-}
-
-func LANURLs(port int, tlsEnabled ...bool) []string {
-	scheme := "http"
-	if len(tlsEnabled) > 0 && tlsEnabled[0] {
-		scheme = "https"
-	}
-	urls := []string{}
-	for _, ip4 := range LANIPs() {
-		urls = append(urls, fmt.Sprintf("%s://%s:%d", scheme, ip4.String(), port))
 	}
 	return urls
 }

@@ -4,8 +4,6 @@ export interface StatusResponse {
   authenticated: boolean
   hasFFmpeg: boolean
   lanUrls: string[]
-  https?: boolean
-  hasCACert?: boolean
   stats: {
     total: number
     photos: number
