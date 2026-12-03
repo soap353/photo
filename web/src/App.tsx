@@ -108,6 +108,7 @@ function LumaApp() {
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>('media')
   const [sortBy, setSortBy] = useState<SortOption>('taken_desc')
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [activeTag, setActiveTag] = useState('')
   const [showFilterMenu, setShowFilterMenu] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('luma-sidebar-collapsed') === '1')
@@ -244,18 +245,23 @@ function LumaApp() {
     return cfg
   }, [])
 
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(search), 200)
+    return () => window.clearTimeout(t)
+  }, [search])
+
   const loadLibrary = useCallback(async () => {
     const [mRes, fRes, aRes, tRes, memRes, dRes] = await Promise.all([
       api.listAssets({
         kind: mediaFilter === 'favorites' ? 'media' : mediaFilter,
         favorite: mediaFilter === 'favorites',
-        q: search,
+        q: debouncedSearch,
         tag: activeTag,
         sort: sortBy,
         limit: PAGE_SIZE,
         offset: 0,
       }),
-      api.listAssets({ kind: 'file', q: search, sort: sortBy, limit: 500 }),
+      api.listAssets({ kind: 'file', q: debouncedSearch, sort: sortBy, limit: 500 }),
       api.listAlbums(),
       api.listTags(),
       api.memories().catch(() => ({ date: '', count: 0, assets: [] })),
@@ -268,7 +274,7 @@ function LumaApp() {
     setTags(tRes.tags)
     setMemories(memRes.assets || [])
     if (dRes) setDiskStats(dRes)
-  }, [mediaFilter, search, activeTag, sortBy])
+  }, [mediaFilter, debouncedSearch, activeTag, sortBy])
 
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore) return

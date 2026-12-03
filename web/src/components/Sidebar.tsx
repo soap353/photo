@@ -70,6 +70,7 @@ export function Sidebar({
   })
 
   const lockedAlbums = albums.filter((a) => a.isLocked)
+  const showLabels = mobileOpen || !collapsed
   const navAndClose = (section: NavSection, sub?: 'storage' | 'trash' | 'cleanup') => {
     onNavigate(section, sub)
     onCloseMobile?.()
@@ -116,41 +117,41 @@ export function Sidebar({
 
       {/* Scrollable Nav */}
       <div className="flex-1 overflow-y-auto px-2 space-y-1">
-        <button onClick={() => onNavigate('photos')} className={itemCls(active === 'photos')} style={itemStyle(active === 'photos')} title="Photos">
+        <button onClick={() => navAndClose('photos')} className={itemCls(active === 'photos')} style={itemStyle(active === 'photos')} title="Photos">
           <ImageIcon className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Photos</span>}
+          {showLabels && <span>Photos</span>}
         </button>
 
-        <button onClick={() => onNavigate('files')} className={itemCls(active === 'files')} style={itemStyle(active === 'files')} title="Files">
+        <button onClick={() => navAndClose('files')} className={itemCls(active === 'files')} style={itemStyle(active === 'files')} title="Files">
           <FileText className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Files</span>}
+          {showLabels && <span>Files</span>}
         </button>
 
         {/* LIBRARY Section */}
-        {!collapsed && (
+        {showLabels && (
           <div className="pt-4 pb-1 px-3 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
             Library
           </div>
         )}
 
-        <button onClick={() => onNavigate('favorites')} className={itemCls(active === 'favorites')} style={itemStyle(active === 'favorites')} title="Favorites">
+        <button onClick={() => navAndClose('favorites')} className={itemCls(active === 'favorites')} style={itemStyle(active === 'favorites')} title="Favorites">
           <Heart className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Favorites</span>}
+          {showLabels && <span>Favorites</span>}
         </button>
 
         {/* Expandable Albums Tree */}
         <div>
           <div className="flex items-center">
             <button
-              onClick={() => onNavigate('albums')}
+              onClick={() => navAndClose('albums')}
               className={itemCls(active === 'albums')}
               style={itemStyle(active === 'albums')}
               title="Albums"
             >
               <FolderHeart className="w-4 h-4 shrink-0" />
-              {!collapsed && <span className="flex-1 text-left">Albums</span>}
+              {showLabels && <span className="flex-1 text-left">Albums</span>}
             </button>
-            {!collapsed && albums.length > 0 && (
+            {showLabels && albums.length > 0 && (
               <button
                 onClick={() => setAlbumsOpen((v) => !v)}
                 className="btn-plain p-1.5 mr-1"
@@ -161,12 +162,15 @@ export function Sidebar({
             )}
           </div>
 
-          {!collapsed && albumsOpen && albums.length > 0 && (
+          {showLabels && albumsOpen && albums.length > 0 && (
             <div className="pl-4 pr-1 py-1 space-y-0.5">
               {albums.slice(0, 8).map((al) => (
                 <button
                   key={al.id}
-                  onClick={() => onSelectAlbum(al.id)}
+                  onClick={() => {
+                    onSelectAlbum(al.id)
+                    onCloseMobile?.()
+                  }}
                   className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-xs opacity-80 hover:opacity-100 cursor-pointer"
                   style={{ color: 'var(--text-secondary)' }}
                 >
@@ -186,48 +190,52 @@ export function Sidebar({
           )}
         </div>
 
-        <button onClick={() => onNavigate('tags')} className={itemCls(active === 'tags')} style={itemStyle(active === 'tags')} title="Tags">
+        <button onClick={() => navAndClose('tags')} className={itemCls(active === 'tags')} style={itemStyle(active === 'tags')} title="Tags">
           <Tag className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Tags</span>}
+          {showLabels && <span>Tags</span>}
         </button>
 
         <button
-          onClick={() => onNavigate('utilities', 'cleanup')}
+          onClick={() => navAndClose('utilities', 'cleanup')}
           className={itemCls(active === 'utilities')}
           style={itemStyle(active === 'utilities')}
           title="Utilities (Cleanup)"
         >
           <Wrench className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Utilities</span>}
+          {showLabels && <span>Utilities</span>}
         </button>
 
         <button
-          onClick={() => onNavigate('trash', 'trash')}
+          onClick={() => navAndClose('trash', 'trash')}
           className={itemCls(active === 'trash')}
           style={itemStyle(active === 'trash')}
           title="Trash"
         >
           <Trash2 className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Trash</span>}
+          {showLabels && <span>Trash</span>}
         </button>
 
         <button
           onClick={() => {
-            if (lockedAlbums.length === 1) onSelectAlbum(lockedAlbums[0].id)
-            else onNavigate('albums')
+            if (lockedAlbums.length === 1) {
+              onSelectAlbum(lockedAlbums[0].id)
+              onCloseMobile?.()
+            } else {
+              navAndClose('albums')
+            }
           }}
           className={itemCls(active === 'locked')}
           style={itemStyle(active === 'locked')}
           title="Locked Vault"
         >
           <Lock className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Locked Vault</span>}
+          {showLabels && <span>Locked Vault</span>}
         </button>
 
         <div className="pt-2 mt-2 border-t" style={{ borderColor: 'var(--line-color)' }}>
-          <button onClick={() => onNavigate('settings')} className={itemCls(active === 'settings')} style={itemStyle(active === 'settings')} title="Settings">
+          <button onClick={() => navAndClose('settings')} className={itemCls(active === 'settings')} style={itemStyle(active === 'settings')} title="Settings">
             <Settings className="w-4 h-4 shrink-0" />
-            {!collapsed && <span>Settings</span>}
+            {showLabels && <span>Settings</span>}
           </button>
         </div>
       </div>
@@ -238,9 +246,9 @@ export function Sidebar({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-medium truncate">
               <Upload className="w-3.5 h-3.5 shrink-0" />
-              {!collapsed && <span>Uploading {uploadCount > 0 ? `(${uploadCount})` : ''}</span>}
+              {showLabels && <span>Uploading {uploadCount > 0 ? `(${uploadCount})` : ''}</span>}
             </span>
-            {!collapsed && <span className="font-mono text-[11px]">{uploadPct}%</span>}
+            {showLabels && <span className="font-mono text-[11px]">{uploadPct}%</span>}
           </div>
           <div className="w-full h-1 rounded-full overflow-hidden" style={{ background: 'var(--pill-active)' }}>
             <div className="h-full transition-all" style={{ width: `${uploadPct}%`, background: 'var(--accent)' }} />
@@ -253,7 +261,7 @@ export function Sidebar({
         const pct = Math.min(100, Math.max(1, Math.round((diskStats.diskUsedBytes / diskStats.diskTotalBytes) * 100)))
         return (
           <button
-            onClick={() => onNavigate('settings', 'storage')}
+            onClick={() => navAndClose('settings', 'storage')}
             title={`Storage: ${formatBytes(diskStats.diskUsedBytes)} of ${formatBytes(diskStats.diskTotalBytes)} used (${formatBytes(diskStats.diskFreeBytes)} available)`}
             className="p-3 border-t text-left text-xs space-y-1.5 w-full hover:opacity-100 opacity-85 transition cursor-pointer"
             style={{ borderColor: 'var(--line-color)' }}
@@ -261,15 +269,15 @@ export function Sidebar({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 font-medium truncate">
                 <HardDrive className="w-3.5 h-3.5 shrink-0" />
-                {!collapsed && <span>Storage</span>}
+                {showLabels && <span>Storage</span>}
               </span>
-              {!collapsed && (
+              {showLabels && (
                 <span className="font-mono text-[10px]" style={{ color: 'var(--text-secondary)' }}>
                   {pct}%
                 </span>
               )}
             </div>
-            {!collapsed && (
+            {showLabels && (
               <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
                 {formatBytes(diskStats.diskUsedBytes)} of {formatBytes(diskStats.diskTotalBytes)} used
               </div>

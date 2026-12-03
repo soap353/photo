@@ -69,9 +69,29 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, "ffmpeg not available for transcoding")
 		return
 	}
+	inputArg := storagePath
+	var vaultCloser io.Closer
+	var vaultStdin io.Reader
+	if media.IsVaultFile(storagePath) {
+		key := s.findAssetVaultKey(id)
+		if len(key) != 32 {
+			writeErr(w, http.StatusForbidden, "album_locked")
+			return
+		}
+		vr, _, err := media.OpenVaultReader(storagePath, key)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "vault video missing")
+			return
+		}
+		vaultCloser = vr
+		vaultStdin = vr
+		inputArg = "pipe:0"
+		defer vaultCloser.Close()
+	}
+
 	cmd := exec.CommandContext(r.Context(), ffmpeg,
 		"-loglevel", "error",
-		"-i", storagePath,
+		"-i", inputArg,
 		"-c:v", "libx264",
 		"-preset", "veryfast",
 		"-crf", "23",
@@ -81,6 +101,9 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 		"-f", "mp4",
 		"pipe:1",
 	)
+	if vaultStdin != nil {
+		cmd.Stdin = vaultStdin
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -114,6 +137,18 @@ func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "db transaction failed")
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
 	switch body.Action {
 	case "favorite", "unfavorite":
 		val := 1
@@ -121,12 +156,12 @@ func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 			val = 0
 		}
 		for _, id := range body.AssetIDs {
-			_, _ = s.db.Exec(`UPDATE assets SET is_favorite = ? WHERE id = ?`, val, id)
+			_, _ = tx.Exec(`UPDATE assets SET is_favorite = ? WHERE id = ?`, val, id)
 		}
 	case "trash":
 		now := time.Now().UTC()
 		for _, id := range body.AssetIDs {
-			_, _ = s.db.Exec(`UPDATE assets SET deleted_at = ? WHERE id = ?`, now, id)
+			_, _ = tx.Exec(`UPDATE assets SET deleted_at = ? WHERE id = ?`, now, id)
 		}
 	case "album":
 		if body.AlbumID == "" {
@@ -134,7 +169,7 @@ func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, id := range body.AssetIDs {
-			_, _ = s.db.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, body.AlbumID, id)
+			_, _ = tx.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, body.AlbumID, id)
 		}
 	case "tag":
 		name := strings.TrimSpace(body.Tag)
@@ -143,17 +178,27 @@ func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var tagID string
-		err := s.db.QueryRow(`SELECT id FROM tags WHERE LOWER(name) = LOWER(?)`, name).Scan(&tagID)
+		err := tx.QueryRow(`SELECT id FROM tags WHERE LOWER(name) = LOWER(?)`, name).Scan(&tagID)
 		if errors.Is(err, sql.ErrNoRows) {
 			tagID = auth.RandomToken(8)
-			_, _ = s.db.Exec(`INSERT INTO tags(id, name) VALUES (?, ?)`, tagID, name)
+			_, _ = tx.Exec(`INSERT INTO tags(id, name) VALUES (?, ?)`, tagID, name)
 		}
 		for _, id := range body.AssetIDs {
-			_, _ = s.db.Exec(`INSERT OR IGNORE INTO asset_tags(asset_id, tag_id) VALUES (?, ?)`, id, tagID)
+			_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_tags(asset_id, tag_id) VALUES (?, ?)`, id, tagID)
 		}
 	default:
 		writeErr(w, http.StatusBadRequest, "unknown batch action")
 		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "batch commit failed")
+		return
+	}
+	committed = true
+	if body.Action == "album" && s.isAlbumLocked(body.AlbumID) {
+		for _, id := range body.AssetIDs {
+			s.lockAssetInAlbum(body.AlbumID, id)
+		}
 	}
 	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"affected": len(body.AssetIDs)})
@@ -169,7 +214,7 @@ func (s *Server) handleBatchZip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type fileRec struct {
-		path, name string
+		id, path, name string
 	}
 	var files []fileRec
 	for _, id := range body.AssetIDs {
@@ -178,7 +223,7 @@ func (s *Server) handleBatchZip(w http.ResponseWriter, r *http.Request) {
 		}
 		var p, n string
 		if s.db.QueryRow(`SELECT storage_path, orig_name FROM assets WHERE id = ? AND deleted_at IS NULL`, id).Scan(&p, &n) == nil {
-			files = append(files, fileRec{p, n})
+			files = append(files, fileRec{id, p, n})
 		}
 	}
 	if len(files) == 0 {
@@ -193,9 +238,23 @@ func (s *Server) handleBatchZip(w http.ResponseWriter, r *http.Request) {
 
 	usedNames := map[string]int{}
 	for _, rec := range files {
-		f, err := os.Open(rec.path)
-		if err != nil {
-			continue
+		var rc io.ReadCloser
+		if media.IsVaultFile(rec.path) {
+			key := s.findAssetVaultKey(rec.id)
+			if len(key) != 32 {
+				continue
+			}
+			vr, _, err := media.OpenVaultReader(rec.path, key)
+			if err != nil {
+				continue
+			}
+			rc = vr
+		} else {
+			f, err := os.Open(rec.path)
+			if err != nil {
+				continue
+			}
+			rc = f
 		}
 		name := rec.name
 		if c := usedNames[name]; c > 0 {
@@ -208,9 +267,9 @@ func (s *Server) handleBatchZip(w http.ResponseWriter, r *http.Request) {
 		hdr := &zip.FileHeader{Name: name, Method: zip.Store, Modified: time.Now()}
 		entry, err := zw.CreateHeader(hdr)
 		if err == nil {
-			_, _ = io.Copy(entry, f)
+			_, _ = io.Copy(entry, rc)
 		}
-		f.Close()
+		rc.Close()
 	}
 }
 
@@ -304,6 +363,9 @@ func (s *Server) permanentDeleteAsset(id string) {
 	if thumbPath != "" {
 		_ = os.Remove(thumbPath)
 		_ = os.Remove(strings.TrimSuffix(thumbPath, ".jpg") + "_sm.jpg")
+		if media.IsVaultFile(thumbPath) {
+			_ = os.Remove(strings.TrimSuffix(thumbPath, "_md.lumaenc") + "_sm.lumaenc")
+		}
 	}
 	if spritePath != "" {
 		_ = os.Remove(spritePath)

@@ -141,12 +141,12 @@ func (p *ThumbPool) ClearAll() (int, error) {
 			}
 		}
 	}
-	_, _ = p.db.Exec(`UPDATE assets SET thumb_path = '', sprite_path = ''`)
+	_, _ = p.db.Exec(`UPDATE assets SET thumb_path = '', sprite_path = '' WHERE thumb_path NOT LIKE '%.lumaenc'`)
 	return removed, nil
 }
 
 func (p *ThumbPool) RegenerateMissing() int {
-	rows, err := p.db.Query(`SELECT id, sha256, kind, storage_path FROM assets WHERE deleted_at IS NULL AND kind IN ('image', 'video') AND thumb_path = ''`)
+	rows, err := p.db.Query(`SELECT id, sha256, kind, storage_path FROM assets WHERE deleted_at IS NULL AND kind IN ('image', 'video') AND thumb_path = '' AND storage_path NOT LIKE '%.lumaenc'`)
 	if err != nil {
 		return 0
 	}
@@ -193,6 +193,9 @@ func (p *ThumbPool) worker() {
 }
 
 func (p *ThumbPool) process(job ThumbJob) error {
+	if IsVaultFile(job.StoragePath) {
+		return nil
+	}
 	// shortcut: JPEG thumbnails avoid CGO WebP encoder dependencies while staying fast and tiny (~5KB sm, ~25KB md).
 	outPath := filepath.Join(p.thumbDir, job.SHA256+".jpg")
 	smPath := filepath.Join(p.thumbDir, job.SHA256+"_sm.jpg")

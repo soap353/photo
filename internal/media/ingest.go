@@ -353,6 +353,9 @@ func (in *Ingestor) PurgeExpiredTrash() int {
 		if r.thumb != "" {
 			_ = os.Remove(r.thumb)
 			_ = os.Remove(strings.TrimSuffix(r.thumb, ".jpg") + "_sm.jpg")
+			if IsVaultFile(r.thumb) {
+				_ = os.Remove(strings.TrimSuffix(r.thumb, "_md.lumaenc") + "_sm.lumaenc")
+			}
 		}
 		if r.sprite != "" {
 			_ = os.Remove(r.sprite)
