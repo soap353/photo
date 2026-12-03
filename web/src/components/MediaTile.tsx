@@ -37,6 +37,7 @@ export function MediaTile({
   onLongPress,
 }: Props) {
   const [hoverPlay, setHoverPlay] = useState(false)
+  const [hoverReady, setHoverReady] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
   const [thumbErr, setThumbErr] = useState(false)
   const hoverTimer = useRef<number | undefined>(undefined)
@@ -91,6 +92,7 @@ export function MediaTile({
       onMouseLeave={() => {
         window.clearTimeout(hoverTimer.current)
         setHoverPlay(false)
+        setHoverReady(false)
         setVideoFallback(false)
       }}
       className="justified-tile"
@@ -99,35 +101,7 @@ export function MediaTile({
         ...(selected ? { outline: '2px solid var(--accent)', outlineOffset: '-2px' } : {}),
       }}
     >
-      {hoverPlay && asset.liveVideoId ? (
-        <video
-          src={`/api/assets/${asset.liveVideoId}/file`}
-          autoPlay
-          loop
-          muted
-          playsInline
-          className="w-full h-full object-cover"
-        />
-      ) : hoverPlay && asset.kind === 'video' ? (
-        <video
-          key={`${asset.id}-${videoFallback ? 'stream' : 'raw'}`}
-          src={videoFallback ? `/api/assets/${asset.id}/stream` : `/api/assets/${asset.id}/file`}
-          autoPlay
-          loop
-          muted
-          playsInline
-          onError={() => {
-            if (!videoFallback) setVideoFallback(true)
-          }}
-          className="w-full h-full object-cover"
-        />
-      ) : hoverPlay && isAnimatedImage(asset) ? (
-        <img
-          src={`/api/assets/${asset.id}/file`}
-          alt={asset.origName}
-          className="w-full h-full object-cover"
-        />
-      ) : asset.kind === 'video' && (!asset.hasThumb || thumbErr) ? (
+      {asset.kind === 'video' && (!asset.hasThumb || thumbErr) ? (
         <div className="w-full h-full flex items-center justify-center bg-black/40 text-white/70 text-lg">
           ▶
         </div>
@@ -138,6 +112,44 @@ export function MediaTile({
           loading="lazy"
           decoding="async"
           onError={() => setThumbErr(true)}
+        />
+      )}
+
+      {hoverPlay && asset.liveVideoId && (
+        <video
+          src={`/api/assets/${asset.liveVideoId}/file`}
+          autoPlay
+          loop
+          muted
+          playsInline
+          onPlaying={() => setHoverReady(true)}
+          className="absolute inset-0 w-full h-full object-cover"
+          style={{ opacity: hoverReady ? 1 : 0 }}
+        />
+      )}
+      {hoverPlay && !asset.liveVideoId && asset.kind === 'video' && (
+        <video
+          key={`${asset.id}-${videoFallback ? 'stream' : 'raw'}`}
+          src={videoFallback ? `/api/assets/${asset.id}/stream` : `/api/assets/${asset.id}/file`}
+          autoPlay
+          loop
+          muted
+          playsInline
+          onPlaying={() => setHoverReady(true)}
+          onError={() => {
+            if (!videoFallback) setVideoFallback(true)
+          }}
+          className="absolute inset-0 w-full h-full object-cover"
+          style={{ opacity: hoverReady ? 1 : 0 }}
+        />
+      )}
+      {hoverPlay && isAnimatedImage(asset) && (
+        <img
+          src={`/api/assets/${asset.id}/file`}
+          alt={asset.origName}
+          onLoad={() => setHoverReady(true)}
+          className="absolute inset-0 w-full h-full object-cover"
+          style={{ opacity: hoverReady ? 1 : 0 }}
         />
       )}
 

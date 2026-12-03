@@ -40,6 +40,7 @@ export function Lightbox({
   const [showAllMeta, setShowAllMeta] = useState(false)
   const [playLive, setPlayLive] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
+  const [videoReady, setVideoReady] = useState(false)
   const [imgFallback, setImgFallback] = useState(false)
   const [tagInput, setTagInput] = useState('')
   const [showAlbums, setShowAlbums] = useState(false)
@@ -86,6 +87,7 @@ export function Lightbox({
   useEffect(() => {
     setPlayLive(false)
     setVideoFallback(false)
+    setVideoReady(false)
     setImgFallback(false)
     setZoom(1)
     setPan({ x: 0, y: 0 })
@@ -462,20 +464,34 @@ export function Lightbox({
                 >
                   {slideAsset.kind === 'video' ? (
                     isCurrent ? (
-                      <video
-                        key={`${slideAsset.id}-${videoFallback ? 'stream' : 'raw'}`}
-                        src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : `/api/assets/${slideAsset.id}/file`}
-                        controls
-                        autoPlay
-                        playsInline
-                        onError={() => {
-                          if (!videoFallback) setVideoFallback(true)
-                        }}
-                        className="w-full h-full object-contain outline-none"
-                      />
+                      <div className="relative w-full h-full flex items-center justify-center">
+                        {!videoReady && slideAsset.hasThumb && (
+                          <img
+                            src={`/api/assets/${slideAsset.id}/thumb?size=md`}
+                            alt={slideAsset.origName}
+                            className="w-full h-full object-contain select-none pointer-events-none"
+                          />
+                        )}
+                        <video
+                          key={`${slideAsset.id}-${videoFallback ? 'stream' : 'raw'}`}
+                          src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : `/api/assets/${slideAsset.id}/file`}
+                          poster={slideAsset.hasThumb ? `/api/assets/${slideAsset.id}/thumb?size=md` : undefined}
+                          controls
+                          autoPlay
+                          playsInline
+                          onLoadedData={() => setVideoReady(true)}
+                          onPlaying={() => setVideoReady(true)}
+                          onError={() => {
+                            if (!videoFallback) setVideoFallback(true)
+                          }}
+                          className="absolute inset-0 w-full h-full object-contain outline-none"
+                          style={{ opacity: videoReady || !slideAsset.hasThumb ? 1 : 0 }}
+                        />
+                      </div>
                     ) : (
                       <video
                         src={`/api/assets/${slideAsset.id}/file`}
+                        poster={slideAsset.hasThumb ? `/api/assets/${slideAsset.id}/thumb?size=md` : undefined}
                         preload="metadata"
                         muted
                         playsInline
@@ -486,6 +502,7 @@ export function Lightbox({
                     <video
                       key={slideAsset.liveVideoId}
                       src={`/api/assets/${slideAsset.liveVideoId}/file`}
+                      poster={slideAsset.hasThumb ? `/api/assets/${slideAsset.id}/thumb?size=md` : undefined}
                       autoPlay
                       loop
                       playsInline
