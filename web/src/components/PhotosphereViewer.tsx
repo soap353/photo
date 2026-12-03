@@ -4,6 +4,7 @@ import { formatDuration } from '../api'
 
 interface Props {
   src: string
+  posterSrc?: string
   fallbackSrc?: string
   track1Src?: string
   track1FallbackSrc?: string
@@ -177,6 +178,7 @@ function makeTexture(gl: WebGLRenderingContext): WebGLTexture | null {
 
 export function PhotosphereViewer({
   src,
+  posterSrc,
   fallbackSrc,
   track1Src,
   track1FallbackSrc,
@@ -279,10 +281,26 @@ export function PhotosphereViewer({
     window.addEventListener('resize', resize)
 
     if (kind === 'image') {
+      let fullLoaded = false
+      if (posterSrc) {
+        const poster = new Image()
+        poster.crossOrigin = 'anonymous'
+        poster.onload = () => {
+          if (!alive || fullLoaded) return
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, tex0)
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, poster)
+          textureLoaded = true
+          needsDrawRef.current = true
+          setReady(true)
+        }
+        poster.src = posterSrc
+      }
       const img = new Image()
       img.crossOrigin = 'anonymous'
       img.onload = () => {
         if (!alive) return
+        fullLoaded = true
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, tex0)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)

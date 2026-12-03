@@ -937,6 +937,7 @@ export function Lightbox({
                   {isCurrent && mode360 ? (
                     <PhotosphereViewer
                       src={`/api/assets/${slideAsset.id}/file`}
+                      posterSrc={currentThumbUrl}
                       fallbackSrc={
                         slideAsset.kind === 'video'
                           ? `/api/assets/${slideAsset.id}/stream`
@@ -967,15 +968,18 @@ export function Lightbox({
                       >
                         {slideAsset.hasThumb && (
                           <img
-                            src={`/api/assets/${slideAsset.id}/thumb?size=md`}
+                            src={currentThumbUrl || `/api/assets/${slideAsset.id}/thumb?size=md`}
                             alt={slideAsset.origName}
+                            draggable={false}
                             className="w-full h-full object-contain select-none pointer-events-none"
+                            style={{ display: videoReady ? 'none' : undefined }}
                           />
                         )}
                         <video
                           ref={activeVideoRef}
                           key={`${slideAsset.id}-${videoFallback ? 'stream' : 'raw'}`}
                           src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : `/api/assets/${slideAsset.id}/file`}
+                          preload="auto"
                           controls
                           autoPlay
                           playsInline
@@ -1000,7 +1004,6 @@ export function Lightbox({
                           className="absolute inset-0 w-full h-full object-contain outline-none"
                           style={{
                             opacity: videoReady || !slideAsset.hasThumb ? 1 : 0,
-                            transition: 'opacity 140ms ease-out',
                           }}
                         />
                       </div>
@@ -1030,11 +1033,13 @@ export function Lightbox({
                         src={`/api/assets/${slideAsset.id}/file`}
                         alt={slideAsset.origName}
                         className="w-full h-full object-contain select-none pointer-events-none"
+                        style={{ display: videoReady ? 'none' : undefined }}
                       />
                       <video
                         ref={activeVideoRef}
                         key={slideAsset.liveVideoId}
                         src={`/api/assets/${slideAsset.liveVideoId}/file`}
+                        preload="auto"
                         autoPlay
                         loop
                         playsInline
@@ -1052,7 +1057,6 @@ export function Lightbox({
                         className="absolute inset-0 w-full h-full object-contain outline-none cursor-pointer"
                         style={{
                           opacity: videoReady ? 1 : 0,
-                          transition: 'opacity 140ms ease-out',
                         }}
                       />
                     </div>
