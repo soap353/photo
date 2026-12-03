@@ -55,6 +55,9 @@ export function Lightbox({
   const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
   const swipeOrigin = useRef<{ x: number; t: number; active: boolean } | null>(null)
   const touchStartTime = useRef(0)
+  const pinchOrigin = useRef<{ dist: number; zoom: number } | null>(null)
+  const touchPanOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
+  const lastTapRef = useRef(0)
   const didDrag = useRef(false)
   const animTimer = useRef<number | null>(null)
   const wheelSwipeLock = useRef(0)
@@ -292,13 +295,53 @@ export function Lightbox({
       }}
       onTouchStart={(e) => {
         if (animTarget) return
-        if (e.touches.length === 1 && zoom <= 1) {
+        if (e.touches.length === 2 && asset.kind === 'image' && !playLive) {
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          )
+          pinchOrigin.current = { dist: Math.max(1, dist), zoom }
+          touchPanOrigin.current = null
+          setTouchStartX(null)
+          setSwipeDx(0)
+          return
+        }
+        if (e.touches.length === 1) {
           didDrag.current = false
-          setTouchStartX(e.touches[0].clientX)
-          touchStartTime.current = Date.now()
+          if (zoom > 1) {
+            touchPanOrigin.current = {
+              x: e.touches[0].clientX,
+              y: e.touches[0].clientY,
+              panX: pan.x,
+              panY: pan.y,
+            }
+          } else {
+            setTouchStartX(e.touches[0].clientX)
+            touchStartTime.current = Date.now()
+          }
         }
       }}
       onTouchMove={(e) => {
+        if (e.touches.length === 2 && pinchOrigin.current && asset.kind === 'image' && !playLive) {
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          )
+          const next = Math.min(8, Math.max(1, Number((pinchOrigin.current.zoom * (dist / pinchOrigin.current.dist)).toFixed(2))))
+          setZoom(next)
+          if (next === 1) setPan({ x: 0, y: 0 })
+          return
+        }
+        if (e.touches.length === 1 && zoom > 1 && touchPanOrigin.current) {
+          const dx = e.touches[0].clientX - touchPanOrigin.current.x
+          const dy = e.touches[0].clientY - touchPanOrigin.current.y
+          if (Math.abs(dx) > 4 || Math.abs(dy) > 4) didDrag.current = true
+          setPan({
+            x: touchPanOrigin.current.panX + dx,
+            y: touchPanOrigin.current.panY + dy,
+          })
+          return
+        }
         if (touchStartX !== null && e.touches.length === 1 && zoom <= 1) {
           const rawDx = e.touches[0].clientX - touchStartX
           if (Math.abs(rawDx) > 5) didDrag.current = true
@@ -306,6 +349,26 @@ export function Lightbox({
         }
       }}
       onTouchEnd={(e) => {
+        if (pinchOrigin.current) {
+          if (e.touches.length < 2) pinchOrigin.current = null
+          return
+        }
+        touchPanOrigin.current = null
+        if (!didDrag.current && e.changedTouches.length === 1 && asset.kind === 'image' && !playLive) {
+          const now = Date.now()
+          if (now - lastTapRef.current < 280) {
+            lastTapRef.current = 0
+            if (zoom > 1) {
+              setZoom(1)
+              setPan({ x: 0, y: 0 })
+            } else {
+              setZoom(2.5)
+            }
+            setTouchStartX(null)
+            return
+          }
+          lastTapRef.current = now
+        }
         if (touchStartX === null || zoom > 1) {
           setTouchStartX(null)
           if (swipeDx !== 0) animateTo(null)
