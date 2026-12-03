@@ -6,16 +6,20 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/crypto/argon2"
 )
 
 const (
-	vaultMagic     = "LUMAV1"
+	vaultMagicV1   = "LUMAV1"
+	vaultMagicV2   = "LUMAV2"
 	vaultChunkSize = 1024 * 1024 // 1 MB chunks for O(1) video seeking
 	vaultHeaderLen = 6 + 4 + 8 + 8
 )
@@ -24,9 +28,44 @@ func IsVaultFile(path string) bool {
 	return strings.HasSuffix(path, ".lumaenc")
 }
 
-func DeriveVaultKey(albumID, password string) []byte {
+// IsVaultFileV2 checks whether an existing .lumaenc file already uses the LUMAV2 authenticated header.
+func IsVaultFileV2(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [6]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		return false
+	}
+	return string(magic[:]) == vaultMagicV2
+}
+
+// NewVaultSalt returns a 16-byte cryptographically random hex-encoded salt for Argon2id key derivation.
+func NewVaultSalt() string {
+	var b [16]byte
+	_, _ = io.ReadFull(rand.Reader, b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// DeriveVaultKeyLegacy derives the legacy LUMAV1 SHA-256 key (kept only for seamless migration on unlock).
+func DeriveVaultKeyLegacy(albumID, password string) []byte {
 	h := sha256.Sum256([]byte("luma-vault-v1:" + albumID + ":" + password))
 	return h[:]
+}
+
+// DeriveVaultKey derives a 32-byte AES-256 key using Argon2id (64 MB, 2 passes, 4 lanes).
+// Runs once per unlock (~50ms) with zero overhead during streaming/decryption.
+func DeriveVaultKey(albumID, password, saltHex string) []byte {
+	if saltHex == "" {
+		return DeriveVaultKeyLegacy(albumID, password)
+	}
+	salt, err := hex.DecodeString(saltHex)
+	if err != nil || len(salt) < 8 {
+		salt = []byte("luma-vault-v2:" + albumID + ":" + saltHex)
+	}
+	return argon2.IDKey([]byte(password), salt, 2, 64*1024, 4, 32)
 }
 
 func makeChunkNonce(baseNonce []byte, chunkIdx uint32) []byte {
@@ -36,7 +75,18 @@ func makeChunkNonce(baseNonce []byte, chunkIdx uint32) []byte {
 	return nonce[:]
 }
 
-// EncryptFileToVault encrypts srcPath into dstPath using chunked AES-256-GCM.
+// makeChunkAAD binds the file header, chunk index, and final-chunk flag to prevent truncation, reordering, or cross-file swaps.
+func makeChunkAAD(hdr []byte, chunkIdx uint32, isFinal bool) []byte {
+	var aad [vaultHeaderLen + 5]byte
+	copy(aad[:vaultHeaderLen], hdr[:vaultHeaderLen])
+	binary.BigEndian.PutUint32(aad[vaultHeaderLen:vaultHeaderLen+4], chunkIdx)
+	if isFinal {
+		aad[vaultHeaderLen+4] = 1
+	}
+	return aad[:]
+}
+
+// EncryptFileToVault encrypts srcPath into dstPath using chunked AES-256-GCM with per-chunk AAD (LUMAV2).
 func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 	if len(key) != 32 {
 		return errors.New("invalid vault key length")
@@ -84,7 +134,7 @@ func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 	}()
 
 	var hdr [vaultHeaderLen]byte
-	copy(hdr[:6], vaultMagic)
+	copy(hdr[:6], vaultMagicV2)
 	binary.BigEndian.PutUint32(hdr[6:10], vaultChunkSize)
 	binary.BigEndian.PutUint64(hdr[10:18], uint64(origSize))
 	copy(hdr[18:26], baseNonce[:])
@@ -92,13 +142,22 @@ func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 		return err
 	}
 
-	buf := make([]byte, vaultChunkSize)
+	bufSize := int64(vaultChunkSize)
+	if origSize > 0 && origSize < bufSize {
+		bufSize = origSize
+	}
+	buf := make([]byte, bufSize)
+	sealDst := make([]byte, 0, int(bufSize)+gcm.Overhead())
 	var chunkIdx uint32
+	var written int64
 	for {
 		n, readErr := io.ReadFull(inFile, buf)
 		if n > 0 {
+			written += int64(n)
+			isFinal := written >= origSize || errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF)
 			nonce := makeChunkNonce(baseNonce[:], chunkIdx)
-			sealed := gcm.Seal(nil, nonce, buf[:n], nil)
+			aad := makeChunkAAD(hdr[:], chunkIdx, isFinal)
+			sealed := gcm.Seal(sealDst[:0], nonce, buf[:n], aad)
 			if _, err := outFile.Write(sealed); err != nil {
 				return err
 			}
@@ -121,7 +180,17 @@ func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 	return nil
 }
 
-// DecryptVaultToFile decrypts a .lumaenc file back to dstPath.
+// ReencryptVaultFile migrates an existing vault file (e.g. LUMAV1 -> LUMAV2) atomically using oldKey -> newKey.
+func ReencryptVaultFile(vaultPath string, oldKey, newKey []byte) error {
+	tmpPlain := vaultPath + ".mig.plain"
+	defer os.Remove(tmpPlain)
+	if err := DecryptVaultToFile(vaultPath, tmpPlain, oldKey); err != nil {
+		return err
+	}
+	return EncryptFileToVault(tmpPlain, vaultPath, newKey)
+}
+
+// DecryptVaultToFile decrypts a .lumaenc file (LUMAV1 or LUMAV2) back to dstPath.
 func DecryptVaultToFile(srcPath, dstPath string, key []byte) error {
 	vr, _, err := OpenVaultReader(srcPath, key)
 	if err != nil {
@@ -133,7 +202,7 @@ func DecryptVaultToFile(srcPath, dstPath string, key []byte) error {
 		return err
 	}
 	tmpPath := dstPath + ".tmp"
-	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -158,15 +227,18 @@ func DecryptVaultToFile(srcPath, dstPath string, key []byte) error {
 	return nil
 }
 
-// VaultReader provides io.ReadSeekCloser over a chunked AES-256-GCM vault file for HTTP Range streaming.
+// VaultReader provides io.ReadSeekCloser over a chunked AES-256-GCM vault file (LUMAV1 or LUMAV2) for HTTP Range streaming.
 type VaultReader struct {
 	f         *os.File
 	gcm       cipher.AEAD
+	hdr       [vaultHeaderLen]byte
+	isV2      bool
 	chunkSize int64
 	origSize  int64
 	baseNonce [8]byte
 	offset    int64
 	curChunk  int64
+	encBuf    []byte
 	curPlain  []byte
 }
 
@@ -183,7 +255,8 @@ func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) 
 		_ = f.Close()
 		return nil, 0, err
 	}
-	if string(hdr[:6]) != vaultMagic {
+	magic := string(hdr[:6])
+	if magic != vaultMagicV1 && magic != vaultMagicV2 {
 		_ = f.Close()
 		return nil, 0, errors.New("invalid vault header")
 	}
@@ -208,6 +281,8 @@ func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) 
 	vr := &VaultReader{
 		f:         f,
 		gcm:       gcm,
+		hdr:       hdr,
+		isV2:      magic == vaultMagicV2,
 		chunkSize: chunkSize,
 		origSize:  origSize,
 		curChunk:  -1,
@@ -221,8 +296,10 @@ func (vr *VaultReader) loadChunk(idx int64) error {
 		return nil
 	}
 	plainLen := vr.chunkSize
-	if (idx+1)*vr.chunkSize > vr.origSize {
+	isFinal := false
+	if (idx+1)*vr.chunkSize >= vr.origSize {
 		plainLen = vr.origSize - idx*vr.chunkSize
+		isFinal = true
 	}
 	if plainLen <= 0 {
 		vr.curChunk = idx
@@ -230,13 +307,21 @@ func (vr *VaultReader) loadChunk(idx int64) error {
 		return io.EOF
 	}
 	overhead := int64(vr.gcm.Overhead())
+	encLen := int(plainLen + overhead)
+	if cap(vr.encBuf) < encLen {
+		vr.encBuf = make([]byte, encLen)
+	}
+	encSlice := vr.encBuf[:encLen]
 	encOff := int64(vaultHeaderLen) + idx*(vr.chunkSize+overhead)
-	encBuf := make([]byte, plainLen+overhead)
-	if _, err := vr.f.ReadAt(encBuf, encOff); err != nil {
+	if _, err := vr.f.ReadAt(encSlice, encOff); err != nil {
 		return err
 	}
 	nonce := makeChunkNonce(vr.baseNonce[:], uint32(idx))
-	plain, err := vr.gcm.Open(nil, nonce, encBuf, nil)
+	var aad []byte
+	if vr.isV2 {
+		aad = makeChunkAAD(vr.hdr[:], uint32(idx), isFinal)
+	}
+	plain, err := vr.gcm.Open(vr.curPlain[:0], nonce, encSlice, aad)
 	if err != nil {
 		return fmt.Errorf("vault decrypt: %w", err)
 	}
@@ -284,5 +369,6 @@ func (vr *VaultReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (vr *VaultReader) Close() error {
+	clear(vr.curPlain)
 	return vr.f.Close()
 }

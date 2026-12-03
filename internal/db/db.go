@@ -129,6 +129,7 @@ func migrate(conn *sql.DB) error {
 		`ALTER TABLE assets ADD COLUMN sprite_path TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE assets ADD COLUMN dhash TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE assets ADD COLUMN deleted_at DATETIME`,
+		`ALTER TABLE albums ADD COLUMN vault_salt TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at)`,
 	}
 	for _, stmt := range alters {

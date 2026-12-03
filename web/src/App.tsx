@@ -151,7 +151,7 @@ function LumaApp() {
   const [batchPicker, setBatchPicker] = useState<'album' | 'tag' | null>(null)
   const [batchTagInput, setBatchTagInput] = useState('')
 
-  const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number; originRect?: OriginRect } | null>(null)
+  const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number; originRect?: OriginRect; isVault?: boolean } | null>(null)
   const [uploadPct, setUploadPct] = useState<number | null>(null)
   const [uploadCount, setUploadCount] = useState(0)
   const [dragging, setDragging] = useState(false)
@@ -1073,7 +1073,7 @@ function LumaApp() {
               maxRowH={maxRowH}
               onRowHeightChange={setRowHeight}
               onRefresh={loadLibrary}
-              onOpenAsset={(assets, index, originRect) => setLightbox({ assets, index, originRect })}
+              onOpenAsset={(assets, index, originRect, isVault) => setLightbox({ assets, index, originRect, isVault })}
               onToast={showToast}
             />
           )}
@@ -1226,6 +1226,7 @@ function LumaApp() {
           index={lightbox.index}
           albums={albums}
           originRect={lightbox.originRect}
+          isVault={lightbox.isVault}
           onClose={() => setLightbox(null)}
           onIndexChange={(i) => setLightbox((prev) => (prev ? { ...prev, index: i } : null))}
           onAssetUpdated={(updated) => {

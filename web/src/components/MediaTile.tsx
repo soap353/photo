@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { Check, Heart } from 'lucide-react'
 import { Asset, formatDuration, onFirstVideoFrame } from '../api'
-import { getCachedSync, warmThumbCache } from '../utils/mediaCache'
+import { getCachedSync, useVaultRamUrl, warmThumbCache } from '../utils/mediaCache'
 
 // Dual viewport observers: render within ~3 rows (650px), prioritize on-screen tiles (100px)
 type VisCallback = (visible: boolean) => void
@@ -56,6 +56,7 @@ interface Props {
   compactOverlay: boolean
   selectMode: boolean
   selected: boolean
+  isVault?: boolean
   onClick: (e: React.MouseEvent) => void
   onLongPress: () => void
 }
@@ -81,6 +82,7 @@ export const MediaTile = memo(function MediaTile({
   compactOverlay,
   selectMode,
   selected,
+  isVault = false,
   onClick,
   onLongPress,
 }: Props) {
@@ -100,7 +102,8 @@ export const MediaTile = memo(function MediaTile({
   const rawThumbUrl = needsThumb
     ? `/api/assets/${asset.id}/thumb?size=${useSmallThumb ? 'sm' : 'md'}&v=${asset.hasThumb ? 1 : 0}`
     : null
-  const thumbSrc = rawThumbUrl ? getCachedSync(rawThumbUrl) || rawThumbUrl : null
+  const vaultThumbUrl = useVaultRamUrl(isVault ? rawThumbUrl : null, inNearView)
+  const thumbSrc = isVault ? vaultThumbUrl || null : rawThumbUrl ? getCachedSync(rawThumbUrl) || rawThumbUrl : null
 
   useEffect(() => {
     const el = tileRef.current
@@ -175,7 +178,7 @@ export const MediaTile = memo(function MediaTile({
           decoding="async"
           fetchPriority={isVisible ? 'high' : 'low'}
           onLoad={() => {
-            if (rawThumbUrl) warmThumbCache(rawThumbUrl)
+            if (rawThumbUrl && !isVault) warmThumbCache(rawThumbUrl)
           }}
           onError={() => setThumbErr(true)}
         />
@@ -259,5 +262,6 @@ export const MediaTile = memo(function MediaTile({
   prev.useSmallThumb === next.useSmallThumb &&
   prev.compactOverlay === next.compactOverlay &&
   prev.selectMode === next.selectMode &&
-  prev.selected === next.selected
+  prev.selected === next.selected &&
+  prev.isVault === next.isVault
 )

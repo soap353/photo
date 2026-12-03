@@ -16,7 +16,7 @@ import { OriginRect } from './Lightbox'
 import { MediaTile } from './MediaTile'
 import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
 import { usePinchGalleryZoom } from '../hooks/usePinchGalleryZoom'
-import { enqueueRemoteSmallFiles } from '../utils/mediaCache'
+import { clearVaultRamCache, enqueueRemoteSmallFiles } from '../utils/mediaCache'
 
 interface Props {
   albums: Album[]
@@ -30,7 +30,7 @@ interface Props {
   maxRowH?: number
   onRowHeightChange?: (h: number) => void
   onRefresh: () => void
-  onOpenAsset: (assets: Asset[], index: number, originRect?: OriginRect) => void
+  onOpenAsset: (assets: Asset[], index: number, originRect?: OriginRect, isVault?: boolean) => void
   onToast: (msg: string) => void
 }
 
@@ -80,11 +80,12 @@ export function AlbumsView({
     onActiveAlbumChange?.(activeAlbum ? activeAlbum.id : null)
   }, [activeAlbum, onActiveAlbumChange])
 
-  // Immediately re-lock any locked album when leaving AlbumsView (e.g. switching tabs)
+  // Immediately re-lock any locked album and wipe its RAM cache when leaving AlbumsView (e.g. switching tabs)
   useEffect(() => {
     return () => {
       const cur = activeAlbumRef.current
       if (cur?.isLocked) {
+        clearVaultRamCache()
         void api.lockAlbum(cur.id).catch(() => {})
       }
       onActiveAlbumChange?.(null)
@@ -92,10 +93,10 @@ export function AlbumsView({
   }, [onActiveAlbumChange])
 
   useEffect(() => {
-    if (albumAssets.length === 0) return
+    if (albumAssets.length === 0 || activeAlbum?.isLocked) return
     const t = window.setTimeout(() => enqueueRemoteSmallFiles(albumAssets), 800)
     return () => window.clearTimeout(t)
-  }, [albumAssets])
+  }, [albumAssets, activeAlbum?.isLocked])
 
   // Refresh open album contents when filters, sort, or global upload change
   useEffect(() => {
@@ -125,6 +126,7 @@ export function AlbumsView({
     setSelectMode(false)
     setSelectedIds(new Set())
     if (cur?.isLocked) {
+      clearVaultRamCache()
       await api.lockAlbum(cur.id).catch(() => {})
       onRefresh()
     }
@@ -199,6 +201,7 @@ export function AlbumsView({
   async function deleteAlbum(al: Album) {
     if (!confirm(`Delete album "${al.name}" and move its contents to Trash?`)) return
     if (!confirm(`Are you sure? All photos and videos inside "${al.name}" will be moved to Trash (recoverable for 7 days).`)) return
+    if (al.isLocked) clearVaultRamCache()
     await api.deleteAlbum(al.id, true)
     setActiveAlbum(null)
     setAlbumAssets([])
@@ -324,12 +327,13 @@ export function AlbumsView({
                 compactOverlay={rowHeight < 110}
                 selectMode={selectMode}
                 selected={selectedIds.has(a.id)}
+                isVault={activeAlbum.isLocked}
                 onClick={(e) => {
                   if (selectMode) {
                     toggleSelect(a.id)
                   } else {
                     const r = e.currentTarget.getBoundingClientRect()
-                    onOpenAsset(albumAssets, idx, { left: r.left, top: r.top, width: r.width, height: r.height })
+                    onOpenAsset(albumAssets, idx, { left: r.left, top: r.top, width: r.width, height: r.height }, activeAlbum.isLocked)
                   }
                 }}
                 onLongPress={() => {}}

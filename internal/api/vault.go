@@ -14,6 +14,9 @@ func (s *Server) setVaultKey(albumID string, key []byte) {
 	if s.vaultKeys == nil {
 		s.vaultKeys = make(map[string][]byte)
 	}
+	if old, ok := s.vaultKeys[albumID]; ok {
+		clear(old)
+	}
 	cp := make([]byte, len(key))
 	copy(cp, key)
 	s.vaultKeys[albumID] = cp
@@ -22,7 +25,10 @@ func (s *Server) setVaultKey(albumID string, key []byte) {
 
 func (s *Server) clearVaultKey(albumID string) {
 	s.vaultMu.Lock()
-	delete(s.vaultKeys, albumID)
+	if old, ok := s.vaultKeys[albumID]; ok {
+		clear(old)
+		delete(s.vaultKeys, albumID)
+	}
 	s.vaultMu.Unlock()
 }
 
@@ -65,24 +71,85 @@ func (s *Server) isAlbumLocked(albumID string) bool {
 	return pwHash != ""
 }
 
-// lockAssetInAlbum encrypts a managed asset's file and thumbnails into .vault/<albumID>/ and removes plaintext files.
+// encryptLockedThumbIfNeeded is called whenever ThumbPool finishes a thumbnail; if the asset belongs
+// to an unlocked password-protected album, it immediately encrypts the thumbnail and deletes plaintext.
+func (s *Server) encryptLockedThumbIfNeeded(assetID string) {
+	rows, err := s.db.Query(`
+		SELECT al.id FROM albums al
+		JOIN album_assets aa ON aa.album_id = al.id
+		WHERE aa.asset_id = ? AND al.password_hash != ''`, assetID)
+	if err != nil {
+		return
+	}
+	var albumIDs []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			albumIDs = append(albumIDs, id)
+		}
+	}
+	rows.Close()
+	for _, aid := range albumIDs {
+		if len(s.getVaultKey(aid)) == 32 {
+			s.lockAssetInAlbum(aid, assetID)
+			return
+		}
+	}
+}
+
+// lockAssetInAlbum encrypts a managed asset's file, thumbnails (both md & sm), and companion live video
+// into .vault/<albumID>/ using LUMAV2 (Argon2id + AES-256-GCM-AAD) and deletes all plaintext copies.
 func (s *Server) lockAssetInAlbum(albumID, assetID string) {
 	key := s.getVaultKey(albumID)
 	if len(key) != 32 {
 		return
 	}
-	var storagePath, thumbPath, extID string
-	err := s.db.QueryRow(`SELECT storage_path, thumb_path, COALESCE(external_folder_id, '') FROM assets WHERE id = ? AND deleted_at IS NULL`, assetID).
-		Scan(&storagePath, &thumbPath, &extID)
+	var storagePath, thumbPath, extID, kind, sha, liveVideoID string
+	err := s.db.QueryRow(`SELECT storage_path, thumb_path, COALESCE(external_folder_id, ''), kind, sha256, COALESCE(live_video_id, '') FROM assets WHERE id = ? AND deleted_at IS NULL`, assetID).
+		Scan(&storagePath, &thumbPath, &extID, &kind, &sha, &liveVideoID)
 	if err != nil || extID != "" {
 		return // never modify read-only external folders
 	}
 	vaultDir := filepath.Join(s.ingestor.PrimaryStorageDir(), ".vault", albumID)
 
+	// Ensure thumbnails exist before encrypting the original file so locked assets never lack encrypted thumbs
+	if thumbPath == "" && (kind == "image" || kind == "video") && s.thumbs != nil {
+		if !media.IsVaultFile(storagePath) {
+			_ = s.thumbs.ProcessSync(media.ThumbJob{
+				AssetID:     assetID,
+				SHA256:      sha,
+				Kind:        kind,
+				StoragePath: storagePath,
+				Orientation: 1,
+			})
+			_ = s.db.QueryRow(`SELECT thumb_path FROM assets WHERE id = ?`, assetID).Scan(&thumbPath)
+		} else {
+			// Already encrypted without a thumbnail: decrypt to temp, generate thumb, then delete temp
+			tmpPlain := filepath.Join(vaultDir, assetID+".thumbgen.tmp")
+			if media.DecryptVaultToFile(storagePath, tmpPlain, key) == nil {
+				_ = s.thumbs.ProcessSync(media.ThumbJob{
+					AssetID:     assetID,
+					SHA256:      sha,
+					Kind:        kind,
+					StoragePath: tmpPlain,
+					Orientation: 1,
+				})
+				_ = os.Remove(tmpPlain)
+				_ = s.db.QueryRow(`SELECT thumb_path FROM assets WHERE id = ?`, assetID).Scan(&thumbPath)
+			}
+		}
+	}
+
 	if !media.IsVaultFile(storagePath) {
 		vaultPath := filepath.Join(vaultDir, assetID+".lumaenc")
 		if media.EncryptFileToVault(storagePath, vaultPath, key) == nil {
 			_, _ = s.db.Exec(`UPDATE assets SET storage_path = ? WHERE id = ?`, vaultPath, assetID)
+			// Remove plaintext mirror copy if RAID-1 mirroring is configured
+			if mDir := s.ingestor.MirrorDir(); mDir != "" {
+				if rel, err := filepath.Rel(s.ingestor.PrimaryStorageDir(), storagePath); err == nil && !strings.HasPrefix(rel, "..") {
+					_ = os.Remove(filepath.Join(mDir, rel))
+				}
+			}
 			_ = os.Remove(storagePath)
 		}
 	}
@@ -99,6 +166,57 @@ func (s *Server) lockAssetInAlbum(albumID, assetID string) {
 		if media.EncryptFileToVault(thumbPath, mdVault, key) == nil {
 			_, _ = s.db.Exec(`UPDATE assets SET thumb_path = ? WHERE id = ?`, mdVault, assetID)
 			_ = os.Remove(thumbPath)
+		}
+	}
+
+	// Also encrypt companion Live Photo video if present
+	if liveVideoID != "" && liveVideoID != assetID {
+		s.lockAssetInAlbum(albumID, liveVideoID)
+	}
+}
+
+// migrateAlbumVaultV1ToV2 upgrades legacy LUMAV1 files & thumbnails in a locked album to LUMAV2 (Argon2id + AAD).
+func (s *Server) migrateAlbumVaultV1ToV2(albumID string, oldKey, newKey []byte) {
+	if len(oldKey) != 32 || len(newKey) != 32 {
+		return
+	}
+	rows, err := s.db.Query(`
+		SELECT a.storage_path, a.thumb_path, COALESCE(a.live_video_id, '')
+		FROM assets a
+		JOIN album_assets aa ON aa.asset_id = a.id
+		WHERE aa.album_id = ? AND a.deleted_at IS NULL`, albumID)
+	if err != nil {
+		return
+	}
+	type item struct{ storage, thumb, liveID string }
+	var items []item
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.storage, &it.thumb, &it.liveID) == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+
+	reenc := func(p string) {
+		if media.IsVaultFile(p) && !media.IsVaultFileV2(p) {
+			_ = media.ReencryptVaultFile(p, oldKey, newKey)
+		}
+	}
+	for _, it := range items {
+		reenc(it.storage)
+		if media.IsVaultFile(it.thumb) {
+			reenc(it.thumb)
+			smVault := strings.TrimSuffix(it.thumb, "_md.lumaenc") + "_sm.lumaenc"
+			if _, err := os.Stat(smVault); err == nil {
+				reenc(smVault)
+			}
+		}
+		if it.liveID != "" {
+			var liveStorage string
+			if s.db.QueryRow(`SELECT storage_path FROM assets WHERE id = ?`, it.liveID).Scan(&liveStorage) == nil {
+				reenc(liveStorage)
+			}
 		}
 	}
 }
@@ -136,10 +254,10 @@ func (s *Server) unlockAssetIfNoLockedAlbums(assetID string, key []byte) {
 		WHERE aa.asset_id = ? AND al.password_hash != ''`, assetID).Scan(&count); err == nil && count > 0 {
 		return
 	}
-	var storagePath, thumbPath, origName, sha string
+	var storagePath, thumbPath, origName, sha, liveVideoID string
 	var takenAt time.Time
-	err := s.db.QueryRow(`SELECT storage_path, thumb_path, orig_name, sha256, taken_at FROM assets WHERE id = ?`, assetID).
-		Scan(&storagePath, &thumbPath, &origName, &sha, &takenAt)
+	err := s.db.QueryRow(`SELECT storage_path, thumb_path, orig_name, sha256, taken_at, COALESCE(live_video_id, '') FROM assets WHERE id = ?`, assetID).
+		Scan(&storagePath, &thumbPath, &origName, &sha, &takenAt, &liveVideoID)
 	if err != nil {
 		return
 	}
@@ -171,5 +289,9 @@ func (s *Server) unlockAssetIfNoLockedAlbums(assetID string, key []byte) {
 			_, _ = s.db.Exec(`UPDATE assets SET thumb_path = ? WHERE id = ?`, mdPlain, assetID)
 			_ = os.Remove(thumbPath)
 		}
+	}
+
+	if liveVideoID != "" && liveVideoID != assetID {
+		s.unlockAssetIfNoLockedAlbums(liveVideoID, key)
 	}
 }

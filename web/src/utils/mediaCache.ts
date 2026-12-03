@@ -350,8 +350,86 @@ export function clearSessionFileCache() {
 if (typeof window !== 'undefined') {
   // Startup sweep in case mobile OS killed the tab without firing pagehide
   clearSessionFileCache()
-  window.addEventListener('pagehide', clearSessionFileCache)
-  window.addEventListener('beforeunload', clearSessionFileCache)
+  window.addEventListener('pagehide', () => {
+    clearSessionFileCache()
+    clearVaultRamCache()
+  })
+  window.addEventListener('beforeunload', () => {
+    clearSessionFileCache()
+    clearVaultRamCache()
+  })
+}
+
+// --- RAM-only vault cache for unlocked locked albums (NEVER written to IndexedDB or browser disk cache; erased on any auto-lock) ---
+
+const vaultRam = new Map<string, string>()
+const vaultInflight = new Map<string, Promise<string>>()
+let vaultEpoch = 0
+
+export function clearVaultRamCache() {
+  vaultEpoch++
+  for (const objUrl of vaultRam.values()) {
+    URL.revokeObjectURL(objUrl)
+  }
+  vaultRam.clear()
+  vaultInflight.clear()
+}
+
+export function getVaultRamSync(url: string): string | null {
+  return vaultRam.get(url) || null
+}
+
+export function fetchVaultRam(url: string): Promise<string> {
+  const hit = vaultRam.get(url)
+  if (hit) return Promise.resolve(hit)
+  const pending = vaultInflight.get(url)
+  if (pending) return pending
+
+  const myEpoch = vaultEpoch
+  const work = fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+    .then((res) => (res.ok ? res.blob() : null))
+    .then((blob) => {
+      if (!blob || myEpoch !== vaultEpoch) return ''
+      const objUrl = URL.createObjectURL(blob)
+      vaultRam.set(url, objUrl)
+      return objUrl
+    })
+    .catch(() => '')
+    .finally(() => {
+      vaultInflight.delete(url)
+    })
+
+  vaultInflight.set(url, work)
+  return work
+}
+
+export function useVaultRamUrl(url: string | null, enabled = true): string | undefined {
+  const [resolved, setResolved] = useState<{ forUrl: string; src: string } | null>(() => {
+    if (!url || !enabled) return null
+    const hit = vaultRam.get(url)
+    return hit ? { forUrl: url, src: hit } : null
+  })
+
+  useEffect(() => {
+    if (!url || !enabled) return
+    const hit = vaultRam.get(url)
+    if (hit) {
+      setResolved({ forUrl: url, src: hit })
+      return
+    }
+    let alive = true
+    void fetchVaultRam(url).then((src) => {
+      if (alive && src) setResolved({ forUrl: url, src })
+    })
+    return () => {
+      alive = false
+    }
+  }, [url, enabled])
+
+  if (!url || !enabled) return undefined
+  const hit = vaultRam.get(url)
+  if (hit) return hit
+  return resolved?.forUrl === url ? resolved.src : undefined
 }
 
 export function getSessionFileSync(url: string): string | null {

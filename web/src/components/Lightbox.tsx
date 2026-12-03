@@ -15,13 +15,16 @@ import {
 } from 'lucide-react'
 import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
 import {
+  fetchVaultRam,
   getCachedSync,
   getOrFetchCachedMedia,
   getOrFetchSessionFile,
+  getVaultRamSync,
   isRemoteConnection,
   MAX_REMOTE_FILE_BYTES,
   useCachedMediaUrl,
   useSessionFileUrl,
+  useVaultRamUrl,
 } from '../utils/mediaCache'
 import { PhotosphereViewer } from './PhotosphereViewer'
 
@@ -37,6 +40,7 @@ interface Props {
   index: number
   albums: Album[]
   originRect?: OriginRect | null
+  isVault?: boolean
   onClose: () => void
   onIndexChange: (i: number) => void
   onAssetUpdated: (a: Asset) => void
@@ -49,6 +53,7 @@ export function Lightbox({
   index,
   albums,
   originRect,
+  isVault = false,
   onClose,
   onIndexChange,
   onAssetUpdated,
@@ -140,7 +145,9 @@ export function Lightbox({
     for (const off of thumbOffsets) {
       const a = assets[index + off]
       if (a && (a.kind === 'image' || a.hasThumb)) {
-        void getOrFetchCachedMedia(`/api/assets/${a.id}/thumb?size=md&v=${a.hasThumb ? 1 : 0}`)
+        const tUrl = `/api/assets/${a.id}/thumb?size=md&v=${a.hasThumb ? 1 : 0}`
+        if (isVault) void fetchVaultRam(tUrl)
+        else void getOrFetchCachedMedia(tUrl)
       }
     }
     if (asset?.kind === 'image' && !imgLoaded && !imgFallback) return
@@ -150,12 +157,15 @@ export function Lightbox({
       for (const off of fullOffsets) {
         const a = assets[index + off]
         if (a && a.kind === 'image') {
-          if (isRemoteConnection() && a.sizeBytes > 0 && a.sizeBytes < MAX_REMOTE_FILE_BYTES) {
-            void getOrFetchSessionFile(`/api/assets/${a.id}/file`)
+          const fUrl = `/api/assets/${a.id}/file`
+          if (isVault) {
+            void fetchVaultRam(fUrl)
+          } else if (isRemoteConnection() && a.sizeBytes > 0 && a.sizeBytes < MAX_REMOTE_FILE_BYTES) {
+            void getOrFetchSessionFile(fUrl)
           } else {
             const im = new Image()
             im.decoding = 'async'
-            im.src = `/api/assets/${a.id}/file`
+            im.src = fUrl
             imgs.push(im)
           }
         }
@@ -168,7 +178,7 @@ export function Lightbox({
       }
       imgs.length = 0
     }
-  }, [index, assets, imgLoaded, imgFallback, asset?.kind])
+  }, [index, assets, imgLoaded, imgFallback, asset?.kind, isVault])
   const animTimer = useRef<number | null>(null)
   const wheelSwipeLock = useRef(0)
 
@@ -380,12 +390,18 @@ export function Lightbox({
   }
 
   const activeVideoRef = useRef<HTMLVideoElement | null>(null)
-  const currentThumbUrl = useCachedMediaUrl(
+  const rawThumbForCurrent =
     asset && (asset.kind === 'image' || asset.hasThumb)
       ? `/api/assets/${asset.id}/thumb?size=md&v=${asset.hasThumb ? 1 : 0}`
-      : null,
-  )
-  const currentFileUrl = useSessionFileUrl(asset ? `/api/assets/${asset.id}/file` : null, asset?.sizeBytes || 0)
+      : null
+  const rawFileForCurrent = asset ? `/api/assets/${asset.id}/file` : null
+  const cachedThumbUrl = useCachedMediaUrl(isVault ? null : rawThumbForCurrent)
+  const vaultThumbUrl = useVaultRamUrl(isVault ? rawThumbForCurrent : null, isVault)
+  const currentThumbUrl = isVault ? vaultThumbUrl : cachedThumbUrl
+
+  const sessionFileUrl = useSessionFileUrl(isVault ? null : rawFileForCurrent, asset?.sizeBytes || 0)
+  const vaultFileUrl = useVaultRamUrl(isVault && asset?.kind === 'image' ? rawFileForCurrent : null, isVault)
+  const currentFileUrl = isVault ? vaultFileUrl || rawFileForCurrent || undefined : sessionFileUrl
 
   useEffect(() => {
     if (zoom > 1) {
@@ -1180,7 +1196,9 @@ export function Lightbox({
                             ? imgFallback
                               ? currentThumbUrl || `/api/assets/${slideAsset.id}/thumb?size=md`
                               : currentFileUrl || `/api/assets/${slideAsset.id}/file`
-                            : getCachedSync(`/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`) ||
+                            : (isVault
+                                ? getVaultRamSync(`/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`)
+                                : getCachedSync(`/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`)) ||
                               `/api/assets/${slideAsset.id}/thumb?size=md&v=${slideAsset.hasThumb ? 1 : 0}`
                         }
                         alt={slideAsset.origName}

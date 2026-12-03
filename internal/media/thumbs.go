@@ -38,13 +38,23 @@ type ThumbPool struct {
 	ffmpeg    string
 	ffprobe   string
 	jobs      chan ThumbJob
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-	onDone    func()
+	wg          sync.WaitGroup
+	closeOnce   sync.Once
+	onDone      func()
+	onAssetDone func(assetID string)
 }
 
 func (p *ThumbPool) SetOnDone(fn func()) {
 	p.onDone = fn
+}
+
+func (p *ThumbPool) SetOnAssetDone(fn func(assetID string)) {
+	p.onAssetDone = fn
+}
+
+// ProcessSync synchronously generates thumbnails for a single job (used when ingesting into encrypted vaults).
+func (p *ThumbPool) ProcessSync(job ThumbJob) error {
+	return p.process(job)
 }
 
 func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
@@ -192,8 +202,13 @@ func (p *ThumbPool) worker() {
 	for job := range p.jobs {
 		if err := p.process(job); err != nil {
 			log.Printf("thumb error (%s): %v", job.AssetID, err)
-		} else if p.onDone != nil {
-			p.onDone()
+		} else {
+			if p.onAssetDone != nil {
+				p.onAssetDone(job.AssetID)
+			}
+			if p.onDone != nil {
+				p.onDone()
+			}
 		}
 	}
 }
