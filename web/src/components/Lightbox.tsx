@@ -131,13 +131,30 @@ export function Lightbox({
     return (stageRef.current?.clientWidth || window.innerWidth) + SLIDE_GAP
   }
 
-  function animateTo(nextIndex: number | null) {
+  function flushPendingAnimation(): number {
+    if (animTimer.current !== null) {
+      window.clearTimeout(animTimer.current)
+      animTimer.current = null
+    }
+    if (animTarget) {
+      const committed = animTarget.nextIndex
+      setAnimTarget(null)
+      setSwipeDx(0)
+      if (committed !== null) {
+        onIndexChange(committed)
+        return committed
+      }
+    }
+    return index
+  }
+
+  function animateTo(nextIndex: number | null, baseIndex = index) {
     if (animTimer.current !== null) {
       window.clearTimeout(animTimer.current)
       animTimer.current = null
     }
     const step = getSlideStep()
-    const targetDx = nextIndex === null ? 0 : nextIndex > index ? -step : step
+    const targetDx = nextIndex === null ? 0 : nextIndex > baseIndex ? -step : step
     setAnimTarget({ dx: targetDx, nextIndex })
     setSwipeDx(targetDx)
     animTimer.current = window.setTimeout(() => {
@@ -147,7 +164,7 @@ export function Lightbox({
       if (nextIndex !== null) {
         onIndexChange(nextIndex)
       }
-    }, 260)
+    }, 190)
   }
 
   const activeVideoRef = useRef<HTMLVideoElement | null>(null)
@@ -178,8 +195,14 @@ export function Lightbox({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
-      if (e.key === 'ArrowRight' && index < assets.length - 1 && !animTarget) animateTo(index + 1)
-      if (e.key === 'ArrowLeft' && index > 0 && !animTarget) animateTo(index - 1)
+      if (e.key === 'ArrowRight') {
+        const cur = flushPendingAnimation()
+        if (cur < assets.length - 1) animateTo(cur + 1, cur)
+      }
+      if (e.key === 'ArrowLeft') {
+        const cur = flushPendingAnimation()
+        if (cur > 0) animateTo(cur - 1, cur)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -191,10 +214,11 @@ export function Lightbox({
     // Trackpad horizontal two-finger swipe to move between photos in sequence
     if (zoom <= 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 28) {
       const now = Date.now()
-      if (now - wheelSwipeLock.current > 320 && !animTarget) {
+      if (now - wheelSwipeLock.current > 120) {
         wheelSwipeLock.current = now
-        if (e.deltaX > 0 && index < assets.length - 1) animateTo(index + 1)
-        if (e.deltaX < 0 && index > 0) animateTo(index - 1)
+        const cur = flushPendingAnimation()
+        if (e.deltaX > 0 && cur < assets.length - 1) animateTo(cur + 1, cur)
+        if (e.deltaX < 0 && cur > 0) animateTo(cur - 1, cur)
       }
       return
     }
@@ -216,7 +240,7 @@ export function Lightbox({
   }
 
   function handleMouseDown(e: React.MouseEvent) {
-    if (animTarget) return
+    if (animTarget) flushPendingAnimation()
     didDrag.current = false
     if (zoom > 1) {
       e.preventDefault()
@@ -357,7 +381,7 @@ export function Lightbox({
         if (e.target === e.currentTarget) onClose()
       }}
       onTouchStart={(e) => {
-        if (animTarget) return
+        if (animTarget) flushPendingAnimation()
         if (e.touches.length === 2 && asset.kind === 'image' && !playLive) {
           const t0 = e.touches[0]
           const t1 = e.touches[1]
@@ -591,7 +615,8 @@ export function Lightbox({
             <button
               onClick={(e) => {
                 e.stopPropagation()
-                if (!animTarget) animateTo(index - 1)
+                const cur = flushPendingAnimation()
+                if (cur > 0) animateTo(cur - 1, cur)
               }}
               className="btn-plain hidden sm:flex absolute left-1 z-10 p-2"
             >
@@ -607,7 +632,7 @@ export function Lightbox({
               transition: flyingIn
                 ? 'transform 200ms cubic-bezier(0.2, 0.9, 0.2, 1), opacity 180ms ease-out'
                 : animTarget
-                  ? 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+                  ? 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)'
                   : 'none',
               willChange: flyingIn || animTarget || swipeDx !== 0 ? 'transform' : undefined,
             }}
@@ -782,7 +807,8 @@ export function Lightbox({
             <button
               onClick={(e) => {
                 e.stopPropagation()
-                if (!animTarget) animateTo(index + 1)
+                const cur = flushPendingAnimation()
+                if (cur < assets.length - 1) animateTo(cur + 1, cur)
               }}
               className="btn-plain hidden sm:flex absolute right-1 z-10 p-2"
             >
