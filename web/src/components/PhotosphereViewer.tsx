@@ -36,7 +36,7 @@ uniform float uTexAspect;
 const float PI = 3.14159265359;
 
 float eac(float t) {
-  return clamp(0.5 + (1.0 / PI) * atan(t), 0.0005, 0.9995);
+  return clamp(0.5 + (2.0 / PI) * atan(t), 0.0005, 0.9995);
 }
 
 void main() {
