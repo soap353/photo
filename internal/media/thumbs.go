@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,8 +49,11 @@ func (p *ThumbPool) SetOnDone(fn func()) {
 func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
 	thumbDir := filepath.Join(dataDir, "thumbs")
 	_ = os.MkdirAll(thumbDir, 0o755)
-	ffmpeg, _ := exec.LookPath("ffmpeg")
-	ffprobe, _ := exec.LookPath("ffprobe")
+	ffmpeg := FindBestTool("ffmpeg")
+	ffprobe := FindBestTool("ffprobe")
+	if ffmpeg != "" {
+		log.Printf("Using ffmpeg: %s", ffmpeg)
+	}
 	if workers < 1 {
 		workers = 2
 	}
@@ -67,8 +71,56 @@ func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
 	return p
 }
 
+// FindBestTool scans all PATH directories (and WinGet on Windows) and prefers a modern ffmpeg/ffprobe build.
+func FindBestTool(name string) string {
+	exeName := name
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	var candidates []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			seen[p] = true
+			candidates = append(candidates, p)
+		}
+	}
+
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		add(filepath.Join(dir, exeName))
+	}
+	if runtime.GOOS == "windows" {
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			matches, _ := filepath.Glob(filepath.Join(localApp, "Microsoft", "WinGet", "Packages", "Gyan.FFmpeg*", "*", "bin", exeName))
+			for _, m := range matches {
+				add(m)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	// Prefer any build modern enough to support -hide_banner (FFmpeg 2.x+, e.g. 8.1.2 over 2013 legacy builds)
+	for _, c := range candidates {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := exec.CommandContext(ctx, c, "-hide_banner", "-version").Run()
+		cancel()
+		if err == nil {
+			return c
+		}
+	}
+	return candidates[0]
+}
+
 func (p *ThumbPool) HasFFmpeg() bool {
 	return p.ffmpeg != ""
+}
+
+func (p *ThumbPool) FFmpegPath() string {
+	return p.ffmpeg
 }
 
 func (p *ThumbPool) ThumbDir() string {
@@ -116,7 +168,7 @@ func (p *ThumbPool) Enqueue(job ThumbJob) {
 	select {
 	case p.jobs <- job:
 	default:
-		// shortcut: drop if queue full (>256 pending); next startup/rescan can regenerate missing thumbs.
+		// shortcut: drop if queue full (>2048 pending); next startup/rescan can regenerate missing thumbs.
 		log.Printf("thumb queue full, skipping %s", job.AssetID)
 	}
 }
@@ -154,10 +206,15 @@ func (p *ThumbPool) process(job ThumbJob) error {
 	switch job.Kind {
 	case "image":
 		w, h, err := generateImageThumb(job.StoragePath, outPath, job.Orientation, 640, 82)
+		if err != nil && p.ffmpeg != "" {
+			// Fallback to FFmpeg for HEIC, AVIF, TIFF, BMP, TGA, etc.
+			if ffErr := p.ffmpegImageThumb(job.StoragePath, outPath); ffErr == nil {
+				err = nil
+			}
+		}
 		if err != nil {
 			return err
 		}
-		// Generate ultra-light 160px tile thumbnail from the already-oriented 640px thumb (fast, tiny RAM)
 		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
 		_, err = p.db.Exec(`UPDATE assets SET thumb_path = ?, width = COALESCE(NULLIF(width, 0), ?), height = COALESCE(NULLIF(height, 0), ?) WHERE id = ?`, outPath, w, h, job.AssetID)
 		return err
@@ -182,18 +239,17 @@ func (p *ThumbPool) process(job ThumbJob) error {
 			"-q:v", "4",
 			outPath,
 		)
-		if err := cmd.Run(); err != nil {
-			// Fallback to frame 0 without seeking
+		if out, err := cmd.CombinedOutput(); err != nil {
+			// Fallback to frame 0 without scaling filter
 			cmd0 := exec.CommandContext(ctx, p.ffmpeg,
 				"-y", "-loglevel", "error",
 				"-i", job.StoragePath,
 				"-vframes", "1",
-				"-vf", "scale=640:-1",
 				"-q:v", "4",
 				outPath,
 			)
-			if err2 := cmd0.Run(); err2 != nil {
-				return fmt.Errorf("ffmpeg thumb: %w", err2)
+			if out0, err2 := cmd0.CombinedOutput(); err2 != nil {
+				return fmt.Errorf("ffmpeg thumb: %w (%s / %s)", err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out0)))
 			}
 		}
 		_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
@@ -201,6 +257,20 @@ func (p *ThumbPool) process(job ThumbJob) error {
 		return err
 	}
 	return nil
+}
+
+func (p *ThumbPool) ffmpegImageThumb(srcPath, dstPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.ffmpeg,
+		"-y", "-loglevel", "error",
+		"-i", srcPath,
+		"-vframes", "1",
+		"-vf", "scale=640:-1",
+		"-q:v", "4",
+		dstPath,
+	)
+	return cmd.Run()
 }
 
 func (p *ThumbPool) probeDuration(path string) float64 {

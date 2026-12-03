@@ -40,6 +40,7 @@ export function Lightbox({
   const [showAllMeta, setShowAllMeta] = useState(false)
   const [playLive, setPlayLive] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
+  const [imgFallback, setImgFallback] = useState(false)
   const [tagInput, setTagInput] = useState('')
   const [showAlbums, setShowAlbums] = useState(false)
   const [touchStartX, setTouchStartX] = useState<number | null>(null)
@@ -52,6 +53,7 @@ export function Lightbox({
   useEffect(() => {
     setPlayLive(false)
     setVideoFallback(false)
+    setImgFallback(false)
     setZoom(1)
     setPan({ x: 0, y: 0 })
     setShowAllMeta(false)
@@ -321,10 +323,13 @@ export function Lightbox({
           ) : (
             <div className="relative max-h-full max-w-full flex items-center justify-center">
               <img
-                key={asset.id}
-                src={`/api/assets/${asset.id}/file`}
+                key={`${asset.id}-${imgFallback ? 'fb' : 'raw'}`}
+                src={imgFallback ? `/api/assets/${asset.id}/thumb?size=md` : `/api/assets/${asset.id}/file`}
                 alt={asset.origName}
                 draggable={false}
+                onError={() => {
+                  if (!imgFallback) setImgFallback(true)
+                }}
                 className="max-h-[82vh] max-w-full object-contain shadow-2xl select-none"
                 style={{
                   transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,

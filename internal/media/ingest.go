@@ -440,9 +440,19 @@ func detectMime(path, origName string) string {
 	switch ext {
 	case ".heic", ".heif":
 		return "image/heic"
+	case ".avif":
+		return "image/avif"
 	case ".webp":
 		return "image/webp"
-	case ".dng", ".cr2", ".nef", ".arw", ".raf":
+	case ".tif", ".tiff":
+		return "image/tiff"
+	case ".bmp":
+		return "image/bmp"
+	case ".tga":
+		return "image/x-tga"
+	case ".ico":
+		return "image/x-icon"
+	case ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef", ".srw", ".x3f":
 		return "image/x-raw"
 	case ".mp4", ".m4v":
 		return "video/mp4"
@@ -454,6 +464,20 @@ func detectMime(path, origName string) string {
 		return "video/x-matroska"
 	case ".avi":
 		return "video/x-msvideo"
+	case ".wmv", ".asf":
+		return "video/x-ms-wmv"
+	case ".flv", ".f4v":
+		return "video/x-flv"
+	case ".ts", ".mts", ".m2ts":
+		return "video/mp2t"
+	case ".mpg", ".mpeg", ".mpe", ".vob":
+		return "video/mpeg"
+	case ".3gp", ".3g2":
+		return "video/3gpp"
+	case ".ogv":
+		return "video/ogg"
+	case ".mxf":
+		return "application/mxf"
 	}
 	if m := mime.TypeByExtension(ext); m != "" {
 		return strings.Split(m, ";")[0]
@@ -477,9 +501,12 @@ func classifyKind(mimeType, origName string) string {
 	}
 	ext := strings.ToLower(filepath.Ext(origName))
 	switch ext {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".avif", ".heic", ".heif", ".dng", ".cr2", ".nef", ".arw":
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".avif", ".heic", ".heif",
+		".tif", ".tiff", ".tga", ".ico",
+		".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef", ".srw", ".x3f":
 		return "image"
-	case ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".3gp":
+	case ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".3gp", ".3g2",
+		".wmv", ".flv", ".f4v", ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".mpe", ".vob", ".ogv", ".divx", ".asf", ".mxf":
 		return "video"
 	default:
 		return "file"
@@ -577,8 +604,8 @@ func (f exifWalker) Walk(name exif.FieldName, tag *tiff.Tag) error {
 
 func extractFFprobeMeta(path string) (time.Time, int, int, float64, map[string]any) {
 	meta := map[string]any{}
-	ffprobe, err := exec.LookPath("ffprobe")
-	if err != nil {
+	ffprobe := FindBestTool("ffprobe")
+	if ffprobe == "" {
 		return time.Time{}, 0, 0, 0, meta
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)

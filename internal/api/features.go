@@ -60,8 +60,8 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "video not found")
 		return
 	}
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
+	ffmpeg := s.thumbs.FFmpegPath()
+	if ffmpeg == "" {
 		writeErr(w, http.StatusNotImplemented, "ffmpeg not available for transcoding")
 		return
 	}
