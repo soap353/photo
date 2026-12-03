@@ -1,6 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Heart } from 'lucide-react'
 import { Asset, formatDuration, onFirstVideoFrame } from '../api'
+import { useCachedMediaUrl } from '../utils/mediaCache'
+
+// Shared viewport observer so off-screen tiles do not fetch or hold RAM ObjectURLs
+type VisCallback = (visible: boolean) => void
+const visCallbacks = new WeakMap<Element, VisCallback>()
+let sharedObserver: IntersectionObserver | null = null
+
+function observeVisibility(el: Element, cb: VisCallback): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    cb(true)
+    return () => {}
+  }
+  if (!sharedObserver) {
+    sharedObserver = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const fn = visCallbacks.get(e.target)
+          if (fn) fn(e.isIntersecting)
+        }
+      },
+      { rootMargin: '450px 0px' },
+    )
+  }
+  visCallbacks.set(el, cb)
+  sharedObserver.observe(el)
+  return () => {
+    visCallbacks.delete(el)
+    sharedObserver?.unobserve(el)
+  }
+}
 
 interface Props {
   asset: Asset
@@ -41,9 +71,23 @@ export function MediaTile({
   const [hoverReady, setHoverReady] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
   const [thumbErr, setThumbErr] = useState(false)
+  const [inView, setInView] = useState(false)
+  const tileRef = useRef<HTMLDivElement | null>(null)
   const prebufferTimer = useRef<number | undefined>(undefined)
   const hoverTimer = useRef<number | undefined>(undefined)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+
+  const needsThumb = !(asset.kind === 'video' && (!asset.hasThumb || thumbErr))
+  const rawThumbUrl = needsThumb
+    ? `/api/assets/${asset.id}/thumb?size=${useSmallThumb ? 'sm' : 'md'}&v=${asset.hasThumb ? 1 : 0}`
+    : null
+  const cachedThumbUrl = useCachedMediaUrl(rawThumbUrl, inView)
+
+  useEffect(() => {
+    const el = tileRef.current
+    if (!el) return
+    return observeVisibility(el, setInView)
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -70,6 +114,7 @@ export function MediaTile({
 
   return (
     <div
+      ref={tileRef}
       data-asset-id={asset.id}
       onClick={(e) => {
         onClick(e)
@@ -104,15 +149,14 @@ export function MediaTile({
         <div className="w-full h-full flex items-center justify-center bg-black/40 text-white/70 text-lg">
           ▶
         </div>
-      ) : (
+      ) : cachedThumbUrl ? (
         <img
-          src={`/api/assets/${asset.id}/thumb?size=${useSmallThumb ? 'sm' : 'md'}&v=${asset.hasThumb ? 1 : 0}`}
+          src={cachedThumbUrl}
           alt={asset.origName}
-          loading="lazy"
           decoding="async"
           onError={() => setThumbErr(true)}
         />
-      )}
+      ) : null}
 
       {prebuffer && asset.liveVideoId && (
         <video

@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Download,
   FolderPlus,
+  Globe,
   Heart,
   Info,
   Tag,
@@ -13,6 +14,8 @@ import {
   X,
 } from 'lucide-react'
 import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
+import { useCachedMediaUrl } from '../utils/mediaCache'
+import { PhotosphereViewer } from './PhotosphereViewer'
 
 export interface OriginRect {
   left: number
@@ -49,9 +52,11 @@ export function Lightbox({
   const [uiHidden, setUiHidden] = useState(false)
   const [showAllMeta, setShowAllMeta] = useState(false)
   const [playLive, setPlayLive] = useState(false)
+  const [mode360, setMode360] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
   const [videoReady, setVideoReady] = useState(false)
   const [imgFallback, setImgFallback] = useState(false)
+  const [imgLoaded, setImgLoaded] = useState(false)
   const [tagInput, setTagInput] = useState('')
   const [showAlbums, setShowAlbums] = useState(false)
   const [touchStartX, setTouchStartX] = useState<number | null>(null)
@@ -59,6 +64,9 @@ export function Lightbox({
   // Image scroll-to-zoom & drag-pan / physical carousel swipe state
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
+  const zoomRef = useRef(1)
+  const panRef = useRef({ x: 0, y: 0 })
+  const activeImgRef = useRef<HTMLImageElement | null>(null)
   const [swipeDx, setSwipeDx] = useState(0)
   const [dismissDy, setDismissDy] = useState(0)
   const [dismissAnim, setDismissAnim] = useState<{ dy: number; scale: number; closing: boolean; ms: number } | null>(null)
@@ -160,16 +168,35 @@ export function Lightbox({
     }
   }
 
+  function applyImgTransform(z: number, x: number, y: number, animate = false) {
+    zoomRef.current = z
+    panRef.current = { x, y }
+    const el = activeImgRef.current
+    if (el) {
+      el.style.transition = animate ? 'transform 140ms ease-out' : 'none'
+      el.style.transform = z > 1 ? `translate3d(${x}px, ${y}px, 0) scale(${z})` : 'none'
+    }
+  }
+
+  function syncZoomPanState() {
+    setZoom(zoomRef.current)
+    setPan({ x: panRef.current.x, y: panRef.current.y })
+  }
+
   function stopPanCoast() {
     if (panCoastRaf.current !== null) {
       cancelAnimationFrame(panCoastRaf.current)
       panCoastRaf.current = null
+      syncZoomPanState()
     }
   }
 
   function startPanCoast(vx: number, vy: number) {
     stopPanCoast()
-    if (Math.hypot(vx, vy) < 0.18) return
+    if (Math.hypot(vx, vy) < 0.18) {
+      syncZoomPanState()
+      return
+    }
     let curVx = vx
     let curVy = vy
     let lastT = performance.now()
@@ -177,16 +204,14 @@ export function Lightbox({
       const dt = Math.min(32, Math.max(1, now - lastT))
       lastT = now
       const decay = Math.pow(0.92, dt / 16.67)
-      setPan((prev) => ({
-        x: prev.x + curVx * dt,
-        y: prev.y + curVy * dt,
-      }))
+      applyImgTransform(zoomRef.current, panRef.current.x + curVx * dt, panRef.current.y + curVy * dt, false)
       curVx *= decay
       curVy *= decay
       if (Math.hypot(curVx, curVy) > 0.03) {
         panCoastRaf.current = requestAnimationFrame(tick)
       } else {
         panCoastRaf.current = null
+        syncZoomPanState()
       }
     }
     panCoastRaf.current = requestAnimationFrame(tick)
@@ -263,6 +288,11 @@ export function Lightbox({
   }
 
   const activeVideoRef = useRef<HTMLVideoElement | null>(null)
+  const currentThumbUrl = useCachedMediaUrl(
+    asset && (asset.kind === 'image' || asset.hasThumb)
+      ? `/api/assets/${asset.id}/thumb?size=md&v=${asset.hasThumb ? 1 : 0}`
+      : null,
+  )
 
   useEffect(() => {
     if (zoom > 1) {
@@ -273,9 +303,12 @@ export function Lightbox({
   useEffect(() => {
     stopPanCoast()
     setPlayLive(false)
+    setMode360(false)
     setVideoFallback(false)
     setVideoReady(false)
     setImgFallback(false)
+    setImgLoaded(false)
+    applyImgTransform(1, 0, 0, false)
     setZoom(1)
     setPan({ x: 0, y: 0 })
     setShowAllMeta(false)
@@ -329,11 +362,11 @@ export function Lightbox({
     if (asset.kind !== 'image' || playLive) return
     e.preventDefault()
     const delta = e.deltaY < 0 ? 0.25 : -0.25
-    setZoom((prev) => {
-      const next = Math.min(8, Math.max(1, Number((prev + delta).toFixed(2))))
-      if (next === 1) setPan({ x: 0, y: 0 })
-      return next
-    })
+    const next = Math.min(8, Math.max(1, Number((zoomRef.current + delta).toFixed(2))))
+    const nextX = next === 1 ? 0 : panRef.current.x
+    const nextY = next === 1 ? 0 : panRef.current.y
+    applyImgTransform(next, nextX, nextY, true)
+    syncZoomPanState()
   }
 
   function applyDragResistance(rawDx: number): number {
@@ -350,9 +383,9 @@ export function Lightbox({
     didDrag.current = false
     velSamples.current = []
     recordSample(e.clientX, e.clientY)
-    if (zoom > 1) {
+    if (zoomRef.current > 1) {
       e.preventDefault()
-      dragOrigin.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y }
+      dragOrigin.current = { x: e.clientX, y: e.clientY, panX: panRef.current.x, panY: panRef.current.y }
       return
     }
     if ((e.target as HTMLElement).tagName === 'VIDEO') return
@@ -363,10 +396,12 @@ export function Lightbox({
     if (dragOrigin.current) {
       didDrag.current = true
       recordSample(e.clientX, e.clientY)
-      setPan({
-        x: dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
-        y: dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
-      })
+      applyImgTransform(
+        zoomRef.current,
+        dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
+        dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
+        false,
+      )
       return
     }
     if (swipeOrigin.current?.active) {
@@ -532,11 +567,11 @@ export function Lightbox({
           const cy = rect ? rect.top + rect.height / 2 : window.innerHeight / 2
           pinchOrigin.current = {
             dist: Math.max(1, dist),
-            zoom,
+            zoom: zoomRef.current,
             midX: (t0.clientX + t1.clientX) / 2,
             midY: (t0.clientY + t1.clientY) / 2,
-            panX: pan.x,
-            panY: pan.y,
+            panX: panRef.current.x,
+            panY: panRef.current.y,
             cx,
             cy,
           }
@@ -552,12 +587,12 @@ export function Lightbox({
           didDrag.current = false
           velSamples.current = []
           recordSample(t.clientX, t.clientY)
-          if (zoom > 1) {
+          if (zoomRef.current > 1) {
             touchPanOrigin.current = {
               x: t.clientX,
               y: t.clientY,
-              panX: pan.x,
-              panY: pan.y,
+              panX: panRef.current.x,
+              panY: panRef.current.y,
             }
             touchOrigin.current = null
           } else {
@@ -576,32 +611,33 @@ export function Lightbox({
           const orig = pinchOrigin.current
           const nextZoom = Math.min(8, Math.max(1, orig.zoom * (dist / orig.dist)))
           if (nextZoom <= 1.01) {
-            setZoom(1)
-            setPan({ x: 0, y: 0 })
+            applyImgTransform(1, 0, 0, false)
           } else {
             const scaleFactor = nextZoom / orig.zoom
             const relX = orig.midX - orig.cx
             const relY = orig.midY - orig.cy
             const nextPanX = orig.panX * scaleFactor + relX * (1 - scaleFactor) + (midX - orig.midX)
             const nextPanY = orig.panY * scaleFactor + relY * (1 - scaleFactor) + (midY - orig.midY)
-            setZoom(nextZoom)
-            setPan({ x: nextPanX, y: nextPanY })
+            applyImgTransform(nextZoom, nextPanX, nextPanY, false)
+            if (!uiHidden) setUiHidden(true)
           }
           return
         }
-        if (e.touches.length === 1 && zoom > 1 && touchPanOrigin.current) {
+        if (e.touches.length === 1 && zoomRef.current > 1 && touchPanOrigin.current) {
           const t = e.touches[0]
           recordSample(t.clientX, t.clientY)
           const dx = t.clientX - touchPanOrigin.current.x
           const dy = t.clientY - touchPanOrigin.current.y
           if (Math.abs(dx) > 4 || Math.abs(dy) > 4) didDrag.current = true
-          setPan({
-            x: touchPanOrigin.current.panX + dx,
-            y: touchPanOrigin.current.panY + dy,
-          })
+          applyImgTransform(
+            zoomRef.current,
+            touchPanOrigin.current.panX + dx,
+            touchPanOrigin.current.panY + dy,
+            false,
+          )
           return
         }
-        if (touchOrigin.current && e.touches.length === 1 && zoom <= 1) {
+        if (touchOrigin.current && e.touches.length === 1 && zoomRef.current <= 1) {
           const t = e.touches[0]
           recordSample(t.clientX, t.clientY)
           const rawDx = t.clientX - touchOrigin.current.x
@@ -625,7 +661,10 @@ export function Lightbox({
       }}
       onTouchEnd={(e) => {
         if (pinchOrigin.current) {
-          if (e.touches.length < 2) pinchOrigin.current = null
+          if (e.touches.length < 2) {
+            pinchOrigin.current = null
+            syncZoomPanState()
+          }
           return
         }
         if (touchPanOrigin.current) {
@@ -638,12 +677,12 @@ export function Lightbox({
           const now = Date.now()
           if (now - lastTapRef.current < 280) {
             lastTapRef.current = 0
-            if (zoom > 1) {
-              setZoom(1)
-              setPan({ x: 0, y: 0 })
+            if (zoomRef.current > 1) {
+              applyImgTransform(1, 0, 0, true)
             } else {
-              setZoom(2.5)
+              applyImgTransform(2.5, 0, 0, true)
             }
+            syncZoomPanState()
             touchOrigin.current = null
             setTouchStartX(null)
             return
@@ -699,8 +738,8 @@ export function Lightbox({
           {zoom > 1 && (
             <button
               onClick={() => {
-                setZoom(1)
-                setPan({ x: 0, y: 0 })
+                applyImgTransform(1, 0, 0, true)
+                syncZoomPanState()
               }}
               className="btn-plain btn-accent text-[11px] font-mono shrink-0"
             >
@@ -714,6 +753,19 @@ export function Lightbox({
           className="hidden sm:flex glass-strong px-3 py-2 items-center gap-3.5"
           style={{ pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto' }}
         >
+          <button
+            onClick={() => {
+              applyImgTransform(1, 0, 0, false)
+              syncZoomPanState()
+              setPlayLive(false)
+              setMode360((v) => !v)
+            }}
+            title="Toggle 360° Photosphere"
+            className={`btn-plain p-1 inline-flex items-center gap-1 text-xs ${mode360 ? 'btn-accent' : ''}`}
+          >
+            <Globe className="w-4 h-4" />
+            <span>360°</span>
+          </button>
           <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
             <Heart
               className="w-4 h-4"
@@ -803,12 +855,12 @@ export function Lightbox({
           onMouseLeave={handleMouseUp}
           onDoubleClick={() => {
             if (asset.kind !== 'image') return
-            if (zoom > 1) {
-              setZoom(1)
-              setPan({ x: 0, y: 0 })
+            if (zoomRef.current > 1) {
+              applyImgTransform(1, 0, 0, true)
             } else {
-              setZoom(2.5)
+              applyImgTransform(2.5, 0, 0, true)
             }
+            syncZoomPanState()
           }}
         >
           {index > 0 && (
@@ -873,7 +925,19 @@ export function Lightbox({
                     if (isCurrent && e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
                   }}
                 >
-                  {slideAsset.kind === 'video' ? (
+                  {isCurrent && mode360 ? (
+                    <PhotosphereViewer
+                      src={`/api/assets/${slideAsset.id}/file`}
+                      fallbackSrc={
+                        slideAsset.kind === 'video'
+                          ? `/api/assets/${slideAsset.id}/stream`
+                          : `/api/assets/${slideAsset.id}/thumb?size=md`
+                      }
+                      kind={slideAsset.kind === 'video' ? 'video' : 'image'}
+                      uiHidden={uiHidden}
+                      onToggleUi={() => setUiHidden((v) => !v)}
+                    />
+                  ) : slideAsset.kind === 'video' ? (
                     isCurrent ? (
                       <div
                         className="relative w-full h-full flex items-center justify-center"
@@ -979,11 +1043,34 @@ export function Lightbox({
                         if (isCurrent && e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
                       }}
                     >
+                      {isCurrent && !imgLoaded && !imgFallback && currentThumbUrl && (
+                        <img
+                          src={currentThumbUrl}
+                          alt={slideAsset.origName}
+                          draggable={false}
+                          className="absolute inset-0 w-full h-full object-contain select-none pointer-events-none"
+                        />
+                      )}
                       <img
+                        ref={isCurrent ? activeImgRef : undefined}
                         key={isCurrent ? `${slideAsset.id}-${imgFallback ? 'fb' : 'raw'}` : slideAsset.id}
-                        src={isCurrent && imgFallback ? `/api/assets/${slideAsset.id}/thumb?size=md` : `/api/assets/${slideAsset.id}/file`}
+                        src={
+                          isCurrent && imgFallback
+                            ? currentThumbUrl || `/api/assets/${slideAsset.id}/thumb?size=md`
+                            : `/api/assets/${slideAsset.id}/file`
+                        }
                         alt={slideAsset.origName}
                         draggable={false}
+                        decoding="async"
+                        onLoad={(e) => {
+                          if (!isCurrent) return
+                          const im = e.currentTarget
+                          if (typeof im.decode === 'function') {
+                            im.decode().then(() => setImgLoaded(true)).catch(() => setImgLoaded(true))
+                          } else {
+                            setImgLoaded(true)
+                          }
+                        }}
                         onClick={(e) => {
                           if (didDrag.current) return
                           if (
@@ -1003,10 +1090,11 @@ export function Lightbox({
                         style={
                           isCurrent
                             ? {
-                                transform: zoom > 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
+                                transform: zoom > 1 ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` : 'none',
                                 cursor: zoom > 1 ? 'grab' : 'pointer',
+                                opacity: imgLoaded || imgFallback || !currentThumbUrl ? 1 : 0,
                                 transition:
-                                  dragOrigin.current || pinchOrigin.current || touchPanOrigin.current
+                                  dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                                     ? 'none'
                                     : 'transform 140ms ease-out',
                               }
@@ -1209,6 +1297,19 @@ export function Lightbox({
           transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'opacity 200ms ease',
         }}
       >
+        <button
+          onClick={() => {
+            applyImgTransform(1, 0, 0, false)
+            syncZoomPanState()
+            setPlayLive(false)
+            setMode360((v) => !v)
+          }}
+          title="Toggle 360° Photosphere"
+          className={`btn-plain p-1 inline-flex items-center gap-1 text-xs ${mode360 ? 'btn-accent' : ''}`}
+        >
+          <Globe className="w-5 h-5" />
+          <span className="text-[11px] font-medium">360°</span>
+        </button>
         <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
           <Heart className="w-5 h-5" fill={asset.isFavorite ? '#fb7185' : 'none'} color={asset.isFavorite ? '#fb7185' : 'currentColor'} />
         </button>

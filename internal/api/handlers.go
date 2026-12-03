@@ -123,6 +123,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		if f, err := s.webFS.Open(clean); err == nil {
 			f.Close()
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
@@ -136,7 +139,7 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write(b)
 	})
 
-	return securityMiddleware(mux)
+	return gzipMiddleware(securityMiddleware(mux))
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
