@@ -182,14 +182,15 @@ export async function getOrFetchCachedMedia(url: string): Promise<string> {
 }
 
 export function useCachedMediaUrl(url: string | null, enabled = true): string | undefined {
-  const [resolved, setResolved] = useState<string | undefined>(() => {
-    if (!url) return undefined
-    return getCachedSync(url) || undefined
+  const [resolved, setResolved] = useState<{ forUrl: string; src: string } | null>(() => {
+    if (!url) return null
+    const hit = getCachedSync(url)
+    return hit ? { forUrl: url, src: hit } : null
   })
 
   useEffect(() => {
     if (!url || !enabled) {
-      if (!url) setResolved(undefined)
+      if (!url) setResolved(null)
       return
     }
     let alive = true
@@ -198,7 +199,7 @@ export function useCachedMediaUrl(url: string | null, enabled = true): string | 
     if (syncHit) {
       syncHit.refs++
       acquired = true
-      setResolved(syncHit.url)
+      setResolved({ forUrl: url, src: syncHit.url })
     } else {
       void getOrFetchCachedMedia(url).then((resUrl) => {
         if (!alive) return
@@ -207,7 +208,7 @@ export function useCachedMediaUrl(url: string | null, enabled = true): string | 
           entry.refs++
           acquired = true
         }
-        setResolved(resUrl)
+        setResolved({ forUrl: url, src: resUrl })
       })
     }
     return () => {
@@ -222,5 +223,8 @@ export function useCachedMediaUrl(url: string | null, enabled = true): string | 
     }
   }, [url, enabled])
 
-  return resolved
+  if (!url) return undefined
+  const syncHit = getCachedSync(url)
+  if (syncHit) return syncHit
+  return resolved?.forUrl === url ? resolved.src : undefined
 }
