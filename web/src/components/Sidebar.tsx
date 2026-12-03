@@ -1,0 +1,236 @@
+import { useState } from 'react'
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  FolderHeart,
+  FolderOpen,
+  Heart,
+  Image as ImageIcon,
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Tag,
+  Trash2,
+  Upload,
+  Wrench,
+} from 'lucide-react'
+import { Album } from '../api'
+
+export type NavSection =
+  | 'photos'
+  | 'files'
+  | 'favorites'
+  | 'albums'
+  | 'tags'
+  | 'folders'
+  | 'utilities'
+  | 'trash'
+  | 'locked'
+  | 'settings'
+
+interface Props {
+  active: NavSection
+  collapsed: boolean
+  onToggleCollapse: () => void
+  onNavigate: (section: NavSection, settingsSubTab?: 'storage' | 'trash' | 'cleanup') => void
+  albums: Album[]
+  onSelectAlbum: (albumId: string) => void
+  uploadPct: number | null
+  uploadCount: number
+}
+
+export function Sidebar({
+  active,
+  collapsed,
+  onToggleCollapse,
+  onNavigate,
+  albums,
+  onSelectAlbum,
+  uploadPct,
+  uploadCount,
+}: Props) {
+  const [albumsOpen, setAlbumsOpen] = useState(true)
+
+  const itemCls = (isActive: boolean) =>
+    `w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition cursor-pointer ${
+      isActive ? 'font-semibold' : 'opacity-75 hover:opacity-100'
+    }`
+
+  const itemStyle = (isActive: boolean) => ({
+    background: isActive ? 'var(--pill-active)' : 'transparent',
+    color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
+  })
+
+  const lockedAlbums = albums.filter((a) => a.isLocked)
+
+  return (
+    <aside
+      className={`hidden sm:flex flex-col shrink-0 border-r transition-all duration-200 select-none ${
+        collapsed ? 'w-14' : 'w-56'
+      }`}
+      style={{ borderColor: 'var(--line-color)', background: 'var(--canvas-bg)' }}
+    >
+      {/* Top Collapse Toggle */}
+      <div className={`px-3 pt-3 pb-2 flex items-center ${collapsed ? 'justify-center' : 'justify-between'}`}>
+        {!collapsed && (
+          <span className="text-[10px] font-semibold uppercase tracking-wider px-1" style={{ color: 'var(--text-secondary)' }}>
+            Browse
+          </span>
+        )}
+        <button
+          onClick={onToggleCollapse}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="btn-plain p-1 rounded-md"
+        >
+          {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+        </button>
+      </div>
+
+      {/* Scrollable Nav */}
+      <div className="flex-1 overflow-y-auto px-2 space-y-1">
+        <button onClick={() => onNavigate('photos')} className={itemCls(active === 'photos')} style={itemStyle(active === 'photos')} title="Photos">
+          <ImageIcon className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Photos</span>}
+        </button>
+
+        <button onClick={() => onNavigate('files')} className={itemCls(active === 'files')} style={itemStyle(active === 'files')} title="Files">
+          <FileText className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Files</span>}
+        </button>
+
+        {/* LIBRARY Section */}
+        {!collapsed && (
+          <div className="pt-4 pb-1 px-3 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+            Library
+          </div>
+        )}
+
+        <button onClick={() => onNavigate('favorites')} className={itemCls(active === 'favorites')} style={itemStyle(active === 'favorites')} title="Favorites">
+          <Heart className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Favorites</span>}
+        </button>
+
+        {/* Expandable Albums Tree */}
+        <div>
+          <div className="flex items-center">
+            <button
+              onClick={() => onNavigate('albums')}
+              className={itemCls(active === 'albums')}
+              style={itemStyle(active === 'albums')}
+              title="Albums"
+            >
+              <FolderHeart className="w-4 h-4 shrink-0" />
+              {!collapsed && <span className="flex-1 text-left">Albums</span>}
+            </button>
+            {!collapsed && albums.length > 0 && (
+              <button
+                onClick={() => setAlbumsOpen((v) => !v)}
+                className="btn-plain p-1.5 mr-1"
+                title={albumsOpen ? 'Collapse albums' : 'Expand albums'}
+              >
+                {albumsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
+
+          {!collapsed && albumsOpen && albums.length > 0 && (
+            <div className="pl-4 pr-1 py-1 space-y-0.5">
+              {albums.slice(0, 8).map((al) => (
+                <button
+                  key={al.id}
+                  onClick={() => onSelectAlbum(al.id)}
+                  className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-xs opacity-80 hover:opacity-100 cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <div className="w-5 h-5 rounded-sm overflow-hidden shrink-0 flex items-center justify-center" style={{ background: 'var(--pill-active)' }}>
+                    {al.isLocked && !al.unlocked ? (
+                      <Lock className="w-2.5 h-2.5" />
+                    ) : al.coverAssetId ? (
+                      <img src={`/api/assets/${al.coverAssetId}/thumb?size=sm`} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                      <FolderHeart className="w-3 h-3 opacity-60" />
+                    )}
+                  </div>
+                  <span className="truncate">{al.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button onClick={() => onNavigate('tags')} className={itemCls(active === 'tags')} style={itemStyle(active === 'tags')} title="Tags">
+          <Tag className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Tags</span>}
+        </button>
+
+        <button
+          onClick={() => onNavigate('folders', 'storage')}
+          className={itemCls(active === 'folders')}
+          style={itemStyle(active === 'folders')}
+          title="Folders"
+        >
+          <FolderOpen className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Folders</span>}
+        </button>
+
+        <button
+          onClick={() => onNavigate('utilities', 'cleanup')}
+          className={itemCls(active === 'utilities')}
+          style={itemStyle(active === 'utilities')}
+          title="Utilities (Cleanup)"
+        >
+          <Wrench className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Utilities</span>}
+        </button>
+
+        <button
+          onClick={() => onNavigate('trash', 'trash')}
+          className={itemCls(active === 'trash')}
+          style={itemStyle(active === 'trash')}
+          title="Trash"
+        >
+          <Trash2 className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Trash</span>}
+        </button>
+
+        <button
+          onClick={() => {
+            if (lockedAlbums.length === 1) onSelectAlbum(lockedAlbums[0].id)
+            else onNavigate('albums')
+          }}
+          className={itemCls(active === 'locked')}
+          style={itemStyle(active === 'locked')}
+          title="Locked Vault"
+        >
+          <Lock className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Locked Vault</span>}
+        </button>
+
+        <div className="pt-2 mt-2 border-t" style={{ borderColor: 'var(--line-color)' }}>
+          <button onClick={() => onNavigate('settings')} className={itemCls(active === 'settings')} style={itemStyle(active === 'settings')} title="Settings">
+            <Settings className="w-4 h-4 shrink-0" />
+            {!collapsed && <span>Settings</span>}
+          </button>
+        </div>
+      </div>
+
+      {/* Docked Live Upload Tray at Bottom of Sidebar */}
+      {uploadPct !== null && (
+        <div className="p-3 border-t text-xs space-y-1.5" style={{ borderColor: 'var(--line-color)' }}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium truncate">
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              {!collapsed && <span>Uploading {uploadCount > 0 ? `(${uploadCount})` : ''}</span>}
+            </span>
+            {!collapsed && <span className="font-mono text-[11px]">{uploadPct}%</span>}
+          </div>
+          <div className="w-full h-1 rounded-full overflow-hidden" style={{ background: 'var(--pill-active)' }}>
+            <div className="h-full transition-all" style={{ width: `${uploadPct}%`, background: 'var(--accent)' }} />
+          </div>
+        </div>
+      )}
+    </aside>
+  )
+}

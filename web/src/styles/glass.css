@@ -35,11 +35,6 @@
   --backdrop: rgba(24, 24, 27, 0.45);
 }
 
-/* Sharp 90-degree corners on every element */
-*, *::before, *::after {
-  border-radius: 0 !important;
-}
-
 html, body {
   min-height: 100%;
   font-family: var(--font-sans);
@@ -134,7 +129,7 @@ html, body {
   position: relative;
   aspect-ratio: 1 / 1;
   overflow: hidden;
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--pill-active);
   content-visibility: auto;
   contain-intrinsic-size: 160px;

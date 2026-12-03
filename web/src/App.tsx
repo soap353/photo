@@ -28,6 +28,8 @@ import { FilesView } from './components/FilesView'
 import { SettingsPage } from './components/SettingsModal'
 import { PublicShareView } from './components/PublicShareView'
 import { MediaTile } from './components/MediaTile'
+import { NavSection, Sidebar } from './components/Sidebar'
+import { YearScrubber } from './components/YearScrubber'
 
 type Tab = 'photos' | 'albums' | 'files' | 'settings'
 
@@ -106,6 +108,10 @@ function LumaApp() {
   const [search, setSearch] = useState('')
   const [activeTag, setActiveTag] = useState('')
   const [showFilterMenu, setShowFilterMenu] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('luma-sidebar-collapsed') === '1')
+  const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'storage' | 'trash' | 'cleanup'>('general')
+  const [pendingAlbumId, setPendingAlbumId] = useState<string | null>(null)
+  const [showTagsView, setShowTagsView] = useState(false)
 
   const [mediaAssets, setMediaAssets] = useState<Asset[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -124,6 +130,7 @@ function LumaApp() {
 
   const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number } | null>(null)
   const [uploadPct, setUploadPct] = useState<number | null>(null)
+  const [uploadCount, setUploadCount] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [toast, setToast] = useState('')
   const [scrollDate, setScrollDate] = useState('')
@@ -343,6 +350,7 @@ function LumaApp() {
   async function handleFilesUpload(fileList: FileList | File[], albumId?: string) {
     const arr = Array.from(fileList)
     if (arr.length === 0) return
+    setUploadCount(arr.length)
     setUploadPct(1)
     try {
       const configured = settings?.uploadConcurrency ?? 3
@@ -368,6 +376,7 @@ function LumaApp() {
       showToast(err instanceof Error ? err.message : 'Upload failed')
     } finally {
       setUploadPct(null)
+      setUploadCount(0)
       uploadAlbumRef.current = undefined
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
@@ -524,6 +533,56 @@ function LumaApp() {
 
   const lanLabel = status.lanUrls[0]?.replace(/^https?:\/\//, '') || 'Local'
 
+  const activeNavSection: NavSection =
+    tab === 'settings'
+      ? settingsSubTab === 'storage'
+        ? 'folders'
+        : settingsSubTab === 'cleanup'
+          ? 'utilities'
+          : settingsSubTab === 'trash'
+            ? 'trash'
+            : 'settings'
+      : tab === 'albums'
+        ? 'albums'
+        : tab === 'files'
+          ? 'files'
+          : showTagsView
+            ? 'tags'
+            : mediaFilter === 'favorites'
+              ? 'favorites'
+              : 'photos'
+
+  function handleSidebarNavigate(section: NavSection, sub?: 'storage' | 'trash' | 'cleanup') {
+    exitSelectMode()
+    setShowTagsView(false)
+    if (section === 'photos') {
+      setMediaFilter('media')
+      setActiveTag('')
+      navigate('photos')
+    } else if (section === 'favorites') {
+      setMediaFilter('favorites')
+      navigate('photos')
+    } else if (section === 'tags') {
+      setShowTagsView(true)
+      navigate('photos')
+    } else if (section === 'albums') {
+      navigate('albums')
+    } else if (section === 'files') {
+      navigate('files')
+    } else if (section === 'folders' || section === 'utilities' || section === 'trash' || section === 'settings') {
+      setSettingsSubTab(sub || 'general')
+      navigate('settings')
+    }
+  }
+
+  function jumpToAssetIndex(idx: number) {
+    if (!gridRef.current) return
+    const tileEl = gridRef.current.children[idx] as HTMLElement | undefined
+    if (tileEl) {
+      tileEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col">
       <input
@@ -536,48 +595,168 @@ function LumaApp() {
         }}
       />
 
-      {/* Top Header with Inset Bottom Divider Line (does not touch page edges) */}
-      <header className="sticky top-0 z-30 px-4 sm:px-6" style={{ background: 'var(--canvas-bg)' }}>
-        <div
-          className="max-w-7xl mx-auto py-3 flex items-center justify-between gap-3 border-b"
-          style={{ borderColor: 'var(--line-color)' }}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => navigate('photos')} />
-            <span className="font-semibold tracking-tight text-sm cursor-pointer" onClick={() => navigate('photos')}>Luma</span>
-            <button onClick={() => navigate('settings')} className="btn-plain hidden md:inline-flex items-center gap-1.5 text-[11px] ml-1">
-              <span className="w-1.5 h-1.5 bg-emerald-400" />
+      {/* Immich-Inspired Top Bar: Logo + Integrated Search/Filter + Zoom + Upload */}
+      <header className="sticky top-0 z-30 border-b px-4 sm:px-6" style={{ background: 'var(--canvas-bg)', borderColor: 'var(--line-color)' }}>
+        <div className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <img src="/icon.svg" alt="Luma" className="w-7 h-7 shrink-0 cursor-pointer" onClick={() => handleSidebarNavigate('photos')} />
+            <span className="font-semibold tracking-tight text-sm cursor-pointer" onClick={() => handleSidebarNavigate('photos')}>Luma</span>
+            <button onClick={() => handleSidebarNavigate('settings')} className="btn-plain hidden lg:inline-flex items-center gap-1.5 text-[11px] ml-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
               {lanLabel}
             </button>
           </div>
 
-          <nav className="hidden sm:flex items-center gap-5 text-xs">
-            {(
-              [
-                ['photos', 'Photos', ImageIcon],
-                ['albums', 'Albums', FolderHeart],
-                ['files', 'Files', FileText],
-                ['settings', 'Settings', Settings],
-              ] as const
-            ).map(([key, label, Icon]) => {
-              const active = tab === key
-              return (
-                <button
-                  key={key}
-                  onClick={() => {
-                    navigate(key)
-                    exitSelectMode()
-                  }}
-                  className={`btn-plain py-1 inline-flex items-center gap-1.5 ${active ? 'btn-tab-active' : ''}`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {label}
-                </button>
-              )
-            })}
-          </nav>
+          {/* Search Bar with Inline Filter/Sort Icon (Immich style, flat zinc-grey) */}
+          <div className="order-3 sm:order-2 w-full sm:flex-1 sm:max-w-xl flex items-center gap-3">
+            <div
+              className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-lg relative"
+              style={{ background: 'var(--pill-active)' }}
+              ref={filterMenuRef}
+            >
+              <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
+              <input
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value)
+                  if (tab !== 'photos') navigate('photos')
+                }}
+                placeholder="Search photos, MM/DD/YYYY, camera, tags..."
+                className="bg-transparent outline-none text-xs w-full"
+              />
+              <button
+                onClick={() => setShowFilterMenu((v) => !v)}
+                title="Filter & Sort"
+                className="btn-plain p-0.5 shrink-0"
+                style={{ color: showFilterMenu ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              </button>
 
-          <div className="flex items-center gap-4">
+              {showFilterMenu && (
+                <div className="glass-strong rounded-lg p-4 w-64 max-w-[calc(100vw-2rem)] absolute right-0 top-10 z-40 space-y-4 text-xs">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                      Sort By
+                    </div>
+                    <div className="flex flex-col items-start gap-1">
+                      {(Object.keys(SORT_LABELS) as SortOption[]).map((opt) => (
+                        <button
+                          key={opt}
+                          onClick={() => {
+                            setSortBy(opt)
+                            setShowFilterMenu(false)
+                          }}
+                          className={`btn-plain py-1 text-left w-full ${sortBy === opt ? 'btn-accent' : ''}`}
+                        >
+                          {SORT_LABELS[opt]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--line-color)' }}>
+                    <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                      Show
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      {(
+                        [
+                          ['media', 'All'],
+                          ['image', 'Photos'],
+                          ['video', 'Videos'],
+                          ['favorites', 'Favorites'],
+                        ] as const
+                      ).map(([k, label]) => (
+                        <button
+                          key={k}
+                          onClick={() => {
+                            setMediaFilter(k)
+                            setShowFilterMenu(false)
+                          }}
+                          className={`btn-plain py-0.5 ${mediaFilter === k ? 'btn-tab-active' : ''}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {tags.length > 0 && (
+                    <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--line-color)' }}>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                        Tags
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1">
+                        {activeTag && (
+                          <button
+                            onClick={() => {
+                              setActiveTag('')
+                              setShowFilterMenu(false)
+                            }}
+                            className="btn-plain btn-accent py-0.5"
+                          >
+                            Clear #{activeTag}
+                          </button>
+                        )}
+                        {tags.slice(0, 10).map((t) => (
+                          <button
+                            key={t.name}
+                            onClick={() => {
+                              setActiveTag(t.name)
+                              setShowFilterMenu(false)
+                            }}
+                            className={`btn-plain py-0.5 ${activeTag === t.name ? 'btn-accent' : ''}`}
+                          >
+                            #{t.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Actions: Select + Zoom + Upload + Lock */}
+          <div className="order-2 sm:order-3 flex items-center gap-3.5 shrink-0">
+            {tab === 'photos' && (
+              <>
+                <button
+                  onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                  className={`btn-plain py-1 text-xs inline-flex items-center gap-1 ${selectMode ? 'btn-accent' : ''}`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">{selectMode ? 'Done' : 'Select'}</span>
+                </button>
+                <div className="hidden md:flex items-center gap-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} title="Zoom out" className="btn-plain p-1">
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Gallery zoom"
+                    min={minCols}
+                    max={maxCols}
+                    step={1}
+                    value={maxCols + minCols - clampedCols}
+                    onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
+                    className="w-20 accent-[var(--accent)] cursor-pointer"
+                  />
+                  <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} title="Zoom in" className="btn-plain p-1">
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
+            <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload</span>
+            </button>
+            <button onClick={() => handleSidebarNavigate('settings')} title="Settings" className="btn-plain sm:hidden p-1">
+              <Settings className="w-4 h-4" />
+            </button>
             {status.authMode === 'password' && (
               <button
                 onClick={async () => {
@@ -590,300 +769,218 @@ function LumaApp() {
                 <LogOut className="w-4 h-4" />
               </button>
             )}
-            <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1 text-xs inline-flex items-center gap-1.5">
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload</span>
-            </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-6 pt-3 pb-20 sm:pb-12">
-        {tab === 'photos' && (
-          <div className="space-y-2.5">
-            {/* Simple 2-row Mobile / 1-row Desktop Toolbar with Split Underlines */}
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 px-1 sm:px-0 py-1.5">
-              {/* Row 1 on mobile: Search + Filter/Select each with its own underline */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-5 w-full sm:w-auto">
-                <div
-                  className="px-1 py-1.5 flex items-center gap-2 w-full sm:w-64 border-b"
-                  style={{ borderColor: 'var(--line-color)' }}
-                >
-                  <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
-                  <input
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search photos, dates, tags..."
-                    className="bg-transparent outline-none text-xs w-full"
-                  />
-                </div>
+      {/* Body: Collapsible Left Sidebar + Main Content + Right Year Scrubber */}
+      <div className="flex-1 flex min-h-0">
+        <Sidebar
+          active={activeNavSection}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => {
+            setSidebarCollapsed((prev) => {
+              const next = !prev
+              localStorage.setItem('luma-sidebar-collapsed', next ? '1' : '0')
+              return next
+            })
+          }}
+          onNavigate={handleSidebarNavigate}
+          albums={albums}
+          onSelectAlbum={(albumId) => {
+            setPendingAlbumId(albumId)
+            navigate('albums')
+          }}
+          uploadPct={uploadPct}
+          uploadCount={uploadCount}
+        />
 
-                {/* Filter & Select group with its own underline */}
-                <div
-                  className="flex items-center gap-4 pb-1.5 border-b w-fit"
-                  style={{ borderColor: 'var(--line-color)' }}
-                >
-                  {/* Filter & Sort Dropdown */}
-                  <div className="relative" ref={filterMenuRef}>
-                    <button
-                      onClick={() => setShowFilterMenu((v) => !v)}
-                      className="btn-plain py-0.5 text-xs inline-flex items-center gap-1.5 whitespace-nowrap"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                      <span>Filter</span>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-60" />
-                    </button>
-
-                    {showFilterMenu && (
-                      <div className="glass-strong p-4 w-64 max-w-[calc(100vw-1.5rem)] absolute left-0 sm:left-auto sm:right-0 top-8 z-40 space-y-4 text-xs">
-                        <div className="space-y-1.5">
-                          <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                            Sort By
-                          </div>
-                          <div className="flex flex-col items-start gap-1">
-                            {(Object.keys(SORT_LABELS) as SortOption[]).map((opt) => (
-                              <button
-                                key={opt}
-                                onClick={() => {
-                                  setSortBy(opt)
-                                  setShowFilterMenu(false)
-                                }}
-                                className={`btn-plain py-1 text-left w-full ${sortBy === opt ? 'btn-accent' : ''}`}
-                              >
-                                {SORT_LABELS[opt]}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
-                          <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                            Show
-                          </div>
-                          <div className="flex flex-wrap gap-x-4 gap-y-1">
-                            {(
-                              [
-                                ['media', 'All'],
-                                ['image', 'Photos'],
-                                ['video', 'Videos'],
-                                ['favorites', 'Favorites'],
-                              ] as const
-                            ).map(([k, label]) => (
-                              <button
-                                key={k}
-                                onClick={() => {
-                                  setMediaFilter(k)
-                                  setShowFilterMenu(false)
-                                }}
-                                className={`btn-plain py-0.5 ${mediaFilter === k ? 'btn-tab-active' : ''}`}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {tags.length > 0 && (
-                          <div className="space-y-1.5 pt-3 border-t" style={{ borderColor: 'var(--glass-border)' }}>
-                            <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                              Tags
-                            </div>
-                            <div className="flex flex-wrap gap-x-3 gap-y-1">
-                              {activeTag && (
-                                <button
-                                  onClick={() => {
-                                    setActiveTag('')
-                                    setShowFilterMenu(false)
-                                  }}
-                                  className="btn-plain btn-accent py-0.5"
-                                >
-                                  Clear #{activeTag}
-                                </button>
-                              )}
-                              {tags.slice(0, 10).map((t) => (
-                                <button
-                                  key={t.name}
-                                  onClick={() => {
-                                    setActiveTag(t.name)
-                                    setShowFilterMenu(false)
-                                  }}
-                                  className={`btn-plain py-0.5 ${activeTag === t.name ? 'btn-accent' : ''}`}
-                                >
-                                  #{t.name}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Plain Select Toggle */}
+        <main className="flex-1 min-w-0 px-3 sm:px-6 pt-3 pb-20 sm:pb-12">
+          {tab === 'photos' && (
+            <div className="flex gap-2">
+              <div className="flex-1 min-w-0 space-y-3">
+                {/* Mobile-only compact Select + Zoom strip */}
+                <div className="flex sm:hidden items-center justify-between gap-2 pb-1.5 border-b" style={{ borderColor: 'var(--line-color)' }}>
                   <button
                     onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                    className={`btn-plain py-0.5 text-xs inline-flex items-center gap-1 whitespace-nowrap ${selectMode ? 'btn-accent' : ''}`}
+                    className={`btn-plain py-0.5 text-xs inline-flex items-center gap-1 ${selectMode ? 'btn-accent' : ''}`}
                   >
                     <CheckSquare className="w-3.5 h-3.5" />
                     <span>{selectMode ? 'Done' : 'Select'}</span>
                   </button>
+                  <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} className="btn-plain p-1"><ZoomOut className="w-3.5 h-3.5" /></button>
+                    <input
+                      type="range"
+                      min={minCols}
+                      max={maxCols}
+                      step={1}
+                      value={maxCols + minCols - clampedCols}
+                      onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
+                      className="w-24 accent-[var(--accent)]"
+                    />
+                    <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} className="btn-plain p-1"><ZoomIn className="w-3.5 h-3.5" /></button>
+                  </div>
                 </div>
-              </div>
 
-              {/* Smooth Zoom Control */}
-              <div className="flex items-center justify-end gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} title="Zoom out" className="btn-plain p-1">
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <input
-                    type="range"
-                    aria-label="Gallery zoom"
-                    min={minCols}
-                    max={maxCols}
-                    step={1}
-                    value={maxCols + minCols - clampedCols}
-                    onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
-                    className="w-20 sm:w-28 accent-[var(--accent)] cursor-pointer"
-                  />
-                  <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} title="Zoom in" className="btn-plain p-1">
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-            </div>
+                {/* Tags quick-filter strip when Tags is selected in sidebar */}
+                {showTagsView && (
+                  <div className="flex flex-wrap items-center gap-3 pb-2 border-b text-xs" style={{ borderColor: 'var(--line-color)' }}>
+                    <span className="font-semibold">Tags:</span>
+                    {tags.length === 0 ? (
+                      <span style={{ color: 'var(--text-secondary)' }}>No tags yet — add tags in the Lightbox or Select bar.</span>
+                    ) : (
+                      tags.map((t) => (
+                        <button
+                          key={t.name}
+                          onClick={() => setActiveTag((cur) => (cur === t.name ? '' : t.name))}
+                          className={`btn-plain py-0.5 ${activeTag === t.name ? 'btn-tab-active' : ''}`}
+                        >
+                          #{t.name} ({t.count})
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
 
-            {/* Active Filter/Sort Summary */}
-            {(mediaFilter !== 'media' || activeTag || sortBy !== 'taken_desc') && (
-              <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                <span>{SORT_LABELS[sortBy]}</span>
-                {mediaFilter !== 'media' && <span>· {mediaFilter}</span>}
-                {activeTag && <span>· #{activeTag}</span>}
-                <button
-                  onClick={() => {
-                    setMediaFilter('media')
-                    setSortBy('taken_desc')
-                    setActiveTag('')
-                  }}
-                  className="btn-plain btn-accent text-[11px]"
-                >
-                  Reset
-                </button>
-              </div>
-            )}
-
-            {/* "On This Day" Memories Strip — ONLY shown when > 4 photos from that day */}
-            {memories.length > 4 && !search && mediaFilter === 'media' && !activeTag && (
-              <section className="glass rounded-2xl p-3 space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                  <span>On This Day</span>
-                </div>
-                <div className="flex gap-1.5 overflow-x-auto pb-1">
-                  {memories.map((m, idx) => (
-                    <div
-                      key={m.id}
-                      onClick={() => setLightbox({ assets: memories, index: idx })}
-                      className="w-20 h-20 shrink-0 overflow-hidden cursor-pointer relative"
+                {/* Active Filter/Sort Summary */}
+                {(mediaFilter !== 'media' || activeTag || sortBy !== 'taken_desc') && (
+                  <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <span>{SORT_LABELS[sortBy]}</span>
+                    {mediaFilter !== 'media' && <span>· {mediaFilter}</span>}
+                    {activeTag && <span>· #{activeTag}</span>}
+                    <button
+                      onClick={() => {
+                        setMediaFilter('media')
+                        setSortBy('taken_desc')
+                        setActiveTag('')
+                      }}
+                      className="btn-plain btn-accent text-[11px]"
                     >
-                      <img src={`/api/assets/${m.id}/thumb?size=sm`} alt={m.origName} loading="lazy" className="w-full h-full object-cover" />
-                      <span className="absolute bottom-0.5 right-0.5 bg-black/60 text-white text-[9px] px-1">
-                        {m.dateGroup.slice(-4)}
-                      </span>
+                      Reset
+                    </button>
+                  </div>
+                )}
+
+                {/* "On This Day" Memories Strip — ONLY shown when > 4 photos from that day */}
+                {memories.length > 4 && !search && mediaFilter === 'media' && !activeTag && (
+                  <section className="space-y-2 pb-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>On This Day</span>
                     </div>
-                  ))}
-                </div>
-              </section>
-            )}
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                      {memories.map((m, idx) => (
+                        <div
+                          key={m.id}
+                          onClick={() => setLightbox({ assets: memories, index: idx })}
+                          className="w-36 h-24 shrink-0 overflow-hidden cursor-pointer relative rounded-lg"
+                        >
+                          <img src={`/api/assets/${m.id}/thumb?size=md`} alt={m.origName} loading="lazy" className="w-full h-full object-cover" />
+                          <span className="absolute bottom-1.5 left-2 text-white text-[11px] font-medium drop-shadow">
+                            {m.dateGroup.slice(-4)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
-            {/* Empty State or Dense Continuous Square Tile Wall */}
-            {mediaAssets.length === 0 ? (
-              <div className="glass rounded-3xl p-12 sm:p-16 text-center space-y-4">
-                <ImageIcon className="w-9 h-9 mx-auto opacity-45" />
-                <div className="text-base font-semibold">Your library is ready</div>
-                <p className="text-xs max-w-sm mx-auto" style={{ color: 'var(--text-secondary)' }}>
-                  Drag & drop photos or videos anywhere, tap Upload from your phone, or configure storage folders in Settings.
-                </p>
-                <div className="flex items-center justify-center gap-5 pt-2 text-xs">
-                  <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1">
-                    Upload Media
-                  </button>
-                  <button onClick={() => navigate('settings')} className="btn-plain py-1">
-                    Connect Phone (QR)
-                  </button>
-                </div>
+                {/* Empty State or Dense Continuous Square Tile Wall */}
+                {mediaAssets.length === 0 ? (
+                  <div className="p-12 sm:p-16 text-center space-y-4">
+                    <ImageIcon className="w-9 h-9 mx-auto opacity-45" />
+                    <div className="text-base font-semibold">Your library is ready</div>
+                    <p className="text-xs max-w-sm mx-auto" style={{ color: 'var(--text-secondary)' }}>
+                      Drag & drop photos or videos anywhere, tap Upload from your phone, or configure storage folders in Settings.
+                    </p>
+                    <div className="flex items-center justify-center gap-5 pt-2 text-xs">
+                      <button onClick={() => triggerUpload()} className="btn-plain btn-accent py-1">
+                        Upload Media
+                      </button>
+                      <button onClick={() => handleSidebarNavigate('settings')} className="btn-plain py-1">
+                        Connect Phone (QR)
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    ref={gridRef}
+                    onTouchStart={handleTouchStart}
+                    onTouchMove={handleTouchMove}
+                    onTouchEnd={handleTouchEnd}
+                    className="grid gap-[3px] select-none"
+                    style={{ gridTemplateColumns: `repeat(${clampedCols}, minmax(0, 1fr))` }}
+                  >
+                    {mediaAssets.map((a, idx) => (
+                      <MediaTile
+                        key={a.id}
+                        asset={a}
+                        useSmallThumb={useSmallThumb}
+                        clampedCols={clampedCols}
+                        selectMode={selectMode}
+                        selected={selectedIds.has(a.id)}
+                        onLongPress={() => {
+                          setSelectMode(true)
+                          toggleTileSelect(idx, false)
+                        }}
+                        onClick={(e) => {
+                          if (selectMode || e.shiftKey) {
+                            if (!selectMode) setSelectMode(true)
+                            toggleTileSelect(idx, e.shiftKey)
+                          } else {
+                            setLightbox({ assets: mediaAssets, index: idx })
+                          }
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {hasMore && (
+                  <div ref={sentinelRef} className="py-6 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    {loadingMore ? 'Loading more...' : ''}
+                  </div>
+                )}
               </div>
-            ) : (
-              <div
-                ref={gridRef}
-                onTouchStart={handleTouchStart}
-                onTouchMove={handleTouchMove}
-                onTouchEnd={handleTouchEnd}
-                className="grid gap-[3px] select-none"
-                style={{ gridTemplateColumns: `repeat(${clampedCols}, minmax(0, 1fr))` }}
-              >
-                {mediaAssets.map((a, idx) => (
-                  <MediaTile
-                    key={a.id}
-                    asset={a}
-                    useSmallThumb={useSmallThumb}
-                    clampedCols={clampedCols}
-                    selectMode={selectMode}
-                    selected={selectedIds.has(a.id)}
-                    onLongPress={() => {
-                      setSelectMode(true)
-                      toggleTileSelect(idx, false)
-                    }}
-                    onClick={(e) => {
-                      if (selectMode || e.shiftKey) {
-                        if (!selectMode) setSelectMode(true)
-                        toggleTileSelect(idx, e.shiftKey)
-                      } else {
-                        setLightbox({ assets: mediaAssets, index: idx })
-                      }
-                    }}
-                  />
-                ))}
-              </div>
-            )}
 
-            {/* Infinite-scroll sentinel */}
-            {hasMore && (
-              <div ref={sentinelRef} className="py-6 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
-                {loadingMore ? 'Loading more...' : ''}
-              </div>
-            )}
-          </div>
-        )}
+              {/* Right-Edge Year Scrubber */}
+              <YearScrubber assets={mediaAssets} onJumpToIndex={jumpToAssetIndex} />
+            </div>
+          )}
 
-        {tab === 'albums' && (
-          <AlbumsView
-            albums={albums}
-            onRefresh={loadLibrary}
-            onOpenAsset={(assets, index) => setLightbox({ assets, index })}
-            onUploadToAlbum={(id) => triggerUpload(id)}
-            onToast={showToast}
-          />
-        )}
+          {tab === 'albums' && (
+            <AlbumsView
+              albums={albums}
+              initialAlbumId={pendingAlbumId}
+              onClearInitialAlbum={() => setPendingAlbumId(null)}
+              onRefresh={loadLibrary}
+              onOpenAsset={(assets, index) => setLightbox({ assets, index })}
+              onUploadToAlbum={(id) => triggerUpload(id)}
+              onToast={showToast}
+            />
+          )}
 
-        {tab === 'files' && (
-          <FilesView files={fileAssets} onUploadClick={() => triggerUpload()} onRefresh={loadLibrary} onToast={showToast} />
-        )}
+          {tab === 'files' && (
+            <FilesView files={fileAssets} onUploadClick={() => triggerUpload()} onRefresh={loadLibrary} onToast={showToast} />
+          )}
 
-        {tab === 'settings' && (
-          <SettingsPage
-            status={status}
-            theme={theme}
-            onThemeChange={setTheme}
-            onLibraryChanged={() => {
-              loadStatus()
-              loadSettings()
-              loadLibrary()
-            }}
-            onToast={showToast}
-          />
-        )}
-      </main>
+          {tab === 'settings' && (
+            <SettingsPage
+              status={status}
+              theme={theme}
+              initialTab={settingsSubTab}
+              onThemeChange={setTheme}
+              onLibraryChanged={() => {
+                loadStatus()
+                loadSettings()
+                loadLibrary()
+              }}
+              onToast={showToast}
+            />
+          )}
+        </main>
+      </div>
 
       {/* Brief Floating Translucent Date Pill on Scroll */}
       {scrollDate && tab === 'photos' && (
@@ -1003,9 +1100,9 @@ function LumaApp() {
         </div>
       )}
 
-      {/* Upload Progress Pill */}
+      {/* Mobile-only Upload Progress Pill (Desktop uses docked Sidebar Upload Tray) */}
       {uploadPct !== null && (
-        <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-strong rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs">
+        <div className="sm:hidden fixed bottom-20 left-1/2 -translate-x-1/2 z-40 glass-strong rounded-lg px-4 py-2.5 flex items-center gap-3 text-xs">
           <span>Uploading...</span>
           <div className="w-28 h-1.5 overflow-hidden" style={{ background: 'var(--pill-active)' }}>
             <div className="h-full transition-all" style={{ width: `${uploadPct}%`, background: 'var(--accent)' }} />

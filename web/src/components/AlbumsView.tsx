@@ -1,16 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, FolderOpen, Lock, Plus, Trash2, Unlock, Upload, X } from 'lucide-react'
 import { Album, api, Asset, formatDuration } from '../api'
 
 interface Props {
   albums: Album[]
+  initialAlbumId?: string | null
+  onClearInitialAlbum?: () => void
   onRefresh: () => void
   onOpenAsset: (assets: Asset[], index: number) => void
   onUploadToAlbum: (albumId: string) => void
   onToast: (msg: string) => void
 }
 
-export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, onToast }: Props) {
+export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefresh, onOpenAsset, onUploadToAlbum, onToast }: Props) {
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -23,6 +25,15 @@ export function AlbumsView({ albums, onRefresh, onOpenAsset, onUploadToAlbum, on
 
   const [activeAlbum, setActiveAlbum] = useState<Album | null>(null)
   const [albumAssets, setAlbumAssets] = useState<Asset[]>([])
+
+  useEffect(() => {
+    if (!initialAlbumId) return
+    const found = albums.find((a) => a.id === initialAlbumId)
+    if (found) {
+      void openAlbum(found)
+      onClearInitialAlbum?.()
+    }
+  }, [initialAlbumId, albums])
 
   async function openAlbum(al: Album) {
     if (al.isLocked && !al.unlocked) {

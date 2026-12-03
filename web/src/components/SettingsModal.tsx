@@ -31,6 +31,7 @@ import {
 interface Props {
   status: StatusResponse
   theme: 'dark' | 'light'
+  initialTab?: SettingsTab
   onThemeChange: (t: 'dark' | 'light') => void
   onLibraryChanged: () => void
   onToast: (msg: string) => void
@@ -38,8 +39,12 @@ interface Props {
 
 type SettingsTab = 'general' | 'storage' | 'trash' | 'cleanup'
 
-export function SettingsPage({ status, theme, onThemeChange, onLibraryChanged, onToast }: Props) {
-  const [subTab, setSubTab] = useState<SettingsTab>('general')
+export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibraryChanged, onToast }: Props) {
+  const [subTab, setSubTab] = useState<SettingsTab>(initialTab || 'general')
+
+  useEffect(() => {
+    if (initialTab) setSubTab(initialTab)
+  }, [initialTab])
   const [qrDataUrl, setQrDataUrl] = useState('')
 
   const [cfg, setCfg] = useState<AppSettings | null>(null)
