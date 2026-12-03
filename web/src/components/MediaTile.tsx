@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, Heart } from 'lucide-react'
 import { Asset, formatDuration } from '../api'
 
@@ -12,6 +12,21 @@ interface Props {
   onLongPress: () => void
 }
 
+function isAnimatedImage(asset: Asset): boolean {
+  if (asset.kind !== 'image') return false
+  const m = (asset.mime || '').toLowerCase()
+  const n = (asset.origName || '').toLowerCase()
+  return (
+    m === 'image/gif' ||
+    m === 'image/webp' ||
+    m === 'image/apng' ||
+    m === 'image/avif' ||
+    n.endsWith('.gif') ||
+    n.endsWith('.webp') ||
+    n.endsWith('.apng')
+  )
+}
+
 export function MediaTile({
   asset,
   useSmallThumb,
@@ -21,10 +36,21 @@ export function MediaTile({
   onClick,
   onLongPress,
 }: Props) {
-  const [playLive, setPlayLive] = useState(false)
+  const [hoverPlay, setHoverPlay] = useState(false)
+  const [videoFallback, setVideoFallback] = useState(false)
   const [thumbErr, setThumbErr] = useState(false)
+  const hoverTimer = useRef<number | undefined>(undefined)
   const longPressTimer = useRef<number | undefined>(undefined)
   const longPressed = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(hoverTimer.current)
+      window.clearTimeout(longPressTimer.current)
+    }
+  }, [])
+
+  const canHoverPlay = asset.kind === 'video' || Boolean(asset.liveVideoId) || isAnimatedImage(asset)
 
   const handleTouchStart = () => {
     longPressed.current = false
@@ -56,10 +82,16 @@ export function MediaTile({
       onTouchEnd={clearLongPress}
       onTouchMove={clearLongPress}
       onMouseEnter={() => {
-        if (!selectMode && asset.liveVideoId) setPlayLive(true)
+        if (selectMode || !canHoverPlay) return
+        window.clearTimeout(hoverTimer.current)
+        hoverTimer.current = window.setTimeout(() => {
+          setHoverPlay(true)
+        }, 1500)
       }}
       onMouseLeave={() => {
-        setPlayLive(false)
+        window.clearTimeout(hoverTimer.current)
+        setHoverPlay(false)
+        setVideoFallback(false)
       }}
       className="justified-tile"
       style={{
@@ -68,13 +100,32 @@ export function MediaTile({
       }}
       title={`${asset.origName} (${asset.dateGroup})`}
     >
-      {playLive && asset.liveVideoId ? (
+      {hoverPlay && asset.liveVideoId ? (
         <video
           src={`/api/assets/${asset.liveVideoId}/file`}
           autoPlay
           loop
           muted
           playsInline
+          className="w-full h-full object-cover"
+        />
+      ) : hoverPlay && asset.kind === 'video' ? (
+        <video
+          key={`${asset.id}-${videoFallback ? 'stream' : 'raw'}`}
+          src={videoFallback ? `/api/assets/${asset.id}/stream` : `/api/assets/${asset.id}/file`}
+          autoPlay
+          loop
+          muted
+          playsInline
+          onError={() => {
+            if (!videoFallback) setVideoFallback(true)
+          }}
+          className="w-full h-full object-cover"
+        />
+      ) : hoverPlay && isAnimatedImage(asset) ? (
+        <img
+          src={`/api/assets/${asset.id}/file`}
+          alt={asset.origName}
           className="w-full h-full object-cover"
         />
       ) : asset.kind === 'video' && (!asset.hasThumb || thumbErr) ? (
