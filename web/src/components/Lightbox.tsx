@@ -257,12 +257,18 @@ export function Lightbox({
 
   const metaEntries = Object.entries(asset.exif || {}).sort(([a], [b]) => a.localeCompare(b))
 
-  // Returns true if a click on an object-contain <img> landed in the empty letterbox area outside the actual photo
-  function isClickOutsideRenderedImage(e: React.MouseEvent<HTMLImageElement>): boolean {
-    const img = e.currentTarget
-    if (!img.naturalWidth || !img.naturalHeight) return false
-    const rect = img.getBoundingClientRect()
-    const natAR = img.naturalWidth / img.naturalHeight
+  // Returns true if a click on an object-contain <img>/<video> landed in the empty letterbox area outside the rendered media
+  function isClickOutsideRenderedMedia(
+    e: React.MouseEvent<HTMLElement>,
+    mediaW: number,
+    mediaH: number,
+    ignoreBottomPx = 0
+  ): boolean {
+    if (!mediaW || !mediaH) return true
+    const rect = e.currentTarget.getBoundingClientRect()
+    const y = e.clientY - rect.top
+    if (ignoreBottomPx > 0 && y >= rect.height - ignoreBottomPx) return false
+    const natAR = mediaW / mediaH
     const boxAR = rect.width / rect.height
     let drawW = rect.width
     let drawH = rect.height
@@ -274,7 +280,6 @@ export function Lightbox({
     const padX = (rect.width - drawW) / 2
     const padY = (rect.height - drawH) / 2
     const x = e.clientX - rect.left
-    const y = e.clientY - rect.top
     return x < padX || x > rect.width - padX || y < padY || y > rect.height - padY
   }
 
@@ -473,7 +478,12 @@ export function Lightbox({
                 >
                   {slideAsset.kind === 'video' ? (
                     isCurrent ? (
-                      <div className="relative w-full h-full flex items-center justify-center">
+                      <div
+                        className="relative w-full h-full flex items-center justify-center"
+                        onClick={(e) => {
+                          if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
+                        }}
+                      >
                         {slideAsset.hasThumb && (
                           <img
                             src={`/api/assets/${slideAsset.id}/thumb?size=md`}
@@ -488,6 +498,16 @@ export function Lightbox({
                           controls
                           autoPlay
                           playsInline
+                          onClick={(e) => {
+                            if (
+                              zoom <= 1 &&
+                              !didDrag.current &&
+                              isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height, 56)
+                            ) {
+                              e.preventDefault()
+                              onClose()
+                            }
+                          }}
                           onError={() => {
                             if (!videoFallback) setVideoFallback(true)
                           }}
@@ -514,7 +534,12 @@ export function Lightbox({
                       />
                     )
                   ) : isCurrent && playLive && slideAsset.liveVideoId ? (
-                    <div className="relative w-full h-full flex items-center justify-center">
+                    <div
+                      className="relative w-full h-full flex items-center justify-center"
+                      onClick={(e) => {
+                        if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
+                      }}
+                    >
                       <img
                         src={`/api/assets/${slideAsset.id}/file`}
                         alt={slideAsset.origName}
@@ -527,7 +552,17 @@ export function Lightbox({
                         autoPlay
                         loop
                         playsInline
-                        onClick={() => setPlayLive(false)}
+                        onClick={(e) => {
+                          if (
+                            zoom <= 1 &&
+                            !didDrag.current &&
+                            isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height)
+                          ) {
+                            onClose()
+                          } else {
+                            setPlayLive(false)
+                          }
+                        }}
                         className="absolute inset-0 w-full h-full object-contain outline-none cursor-pointer"
                         style={{
                           opacity: videoReady ? 1 : 0,
@@ -536,14 +571,24 @@ export function Lightbox({
                       />
                     </div>
                   ) : (
-                    <div className="relative w-full h-full flex items-center justify-center">
+                    <div
+                      className="relative w-full h-full flex items-center justify-center"
+                      onClick={(e) => {
+                        if (isCurrent && e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
+                      }}
+                    >
                       <img
                         key={isCurrent ? `${slideAsset.id}-${imgFallback ? 'fb' : 'raw'}` : slideAsset.id}
                         src={isCurrent && imgFallback ? `/api/assets/${slideAsset.id}/thumb?size=md` : `/api/assets/${slideAsset.id}/file`}
                         alt={slideAsset.origName}
                         draggable={false}
                         onClick={(e) => {
-                          if (isCurrent && zoom <= 1 && !didDrag.current && isClickOutsideRenderedImage(e)) {
+                          if (
+                            isCurrent &&
+                            zoom <= 1 &&
+                            !didDrag.current &&
+                            isClickOutsideRenderedMedia(e, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)
+                          ) {
                             onClose()
                           }
                         }}
