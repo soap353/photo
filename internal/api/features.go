@@ -261,7 +261,7 @@ func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
 		var size int64
 		var delAt time.Time
 		if rows.Scan(&id, &kind, &name, &size, &delAt) == nil {
-			daysLeft := 30 - int(time.Since(delAt).Hours()/24)
+			daysLeft := 7 - int(time.Since(delAt).Hours()/24)
 			if daysLeft < 0 {
 				daysLeft = 0
 			}

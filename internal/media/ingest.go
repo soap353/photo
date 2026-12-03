@@ -324,9 +324,9 @@ func (in *Ingestor) RemoveMirroredFile(storagePath string) {
 	}
 }
 
-// PurgeExpiredTrash permanently removes assets trashed more than 30 days ago.
+// PurgeExpiredTrash permanently removes assets trashed more than 7 days ago.
 func (in *Ingestor) PurgeExpiredTrash() int {
-	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour)
 	rows, err := in.db.Query(`SELECT id, storage_path, thumb_path, sprite_path, external_folder_id FROM assets WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff)
 	if err != nil {
 		return 0

@@ -231,7 +231,7 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
     await api.deleteAsset(id)
     await loadAll()
     onLibraryChanged()
-    onToast('Moved to Trash (recoverable for 30 days)')
+    onToast('Moved to Trash (recoverable for 7 days)')
   }
 
   async function keepBestTrashRest(assetsInGroup: Asset[]) {
@@ -248,29 +248,20 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
     }
   }
 
+  const pageTitle =
+    subTab === 'storage'
+      ? 'Storage'
+      : subTab === 'trash'
+        ? `Trash (${trash.length})`
+        : subTab === 'cleanup'
+          ? 'Utilities'
+          : 'Settings'
+
   return (
     <div className="max-w-3xl mx-auto space-y-5 px-1 sm:px-0">
-      {/* Page Title + Sub-Tabs */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b" style={{ borderColor: 'var(--glass-border)' }}>
-        <h1 className="text-base font-semibold tracking-tight">Settings</h1>
-        <div className="flex items-center gap-5 text-xs overflow-x-auto">
-          {(
-            [
-              ['general', 'General'],
-              ['storage', 'Storage'],
-              ['trash', `Trash (${trash.length})`],
-              ['cleanup', 'Cleanup'],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              onClick={() => setSubTab(k)}
-              className={`btn-plain py-1 whitespace-nowrap ${subTab === k ? 'btn-tab-active' : ''}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+      {/* Page Title */}
+      <div className="pb-2 border-b" style={{ borderColor: 'var(--glass-border)' }}>
+        <h1 className="text-base font-semibold tracking-tight">{pageTitle}</h1>
       </div>
 
       {/* Page Body */}
@@ -808,7 +799,7 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
             <section className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
                 <p style={{ color: 'var(--text-secondary)' }}>
-                  Deleted items stay recoverable for 30 days before automatic permanent removal.
+                  Deleted items stay recoverable for 7 days before automatic permanent removal.
                 </p>
                 {trash.length > 0 && (
                   <button onClick={emptyTrash} className="btn-plain btn-danger shrink-0">
