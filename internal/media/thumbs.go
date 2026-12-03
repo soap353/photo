@@ -449,3 +449,75 @@ func ComputeDHash(imgPath string) string {
 	}
 	return fmt.Sprintf("%016x", hash)
 }
+
+// ComputeRGBSignature computes a 16x16x3 (768-byte) average RGB spatial signature from a thumbnail.
+func ComputeRGBSignature(imgPath string) ([]uint8, bool) {
+	if imgPath == "" {
+		return nil, false
+	}
+	f, err := os.Open(imgPath)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+
+	src, _, err := image.Decode(f)
+	if err != nil {
+		return nil, false
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 16 || h < 16 {
+		return nil, false
+	}
+
+	sig := make([]uint8, 16*16*3)
+	idx := 0
+	for gy := 0; gy < 16; gy++ {
+		y0 := b.Min.Y + (gy*h)/16
+		y1 := b.Min.Y + ((gy+1)*h)/16
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
+		for gx := 0; gx < 16; gx++ {
+			x0 := b.Min.X + (gx*w)/16
+			x1 := b.Min.X + ((gx+1)*w)/16
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			var sr, sg, sb, count uint64
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					r, g, bl, _ := src.At(x, y).RGBA()
+					sr += uint64(r >> 8)
+					sg += uint64(g >> 8)
+					sb += uint64(bl >> 8)
+					count++
+				}
+			}
+			if count > 0 {
+				sig[idx] = uint8(sr / count)
+				sig[idx+1] = uint8(sg / count)
+				sig[idx+2] = uint8(sb / count)
+			}
+			idx += 3
+		}
+	}
+	return sig, true
+}
+
+// RGBSignatureMAD returns the Mean Absolute Difference (0..255) between two 768-byte RGB signatures.
+func RGBSignatureMAD(a, b []uint8) float64 {
+	if len(a) != 768 || len(b) != 768 {
+		return 255
+	}
+	var sum int
+	for i := 0; i < 768; i++ {
+		d := int(a[i]) - int(b[i])
+		if d < 0 {
+			d = -d
+		}
+		sum += d
+	}
+	return float64(sum) / 768.0
+}

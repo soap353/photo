@@ -375,21 +375,22 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 
 	// Scan all non-deleted assets for visual + metadata duplicates
 	type scanItem struct {
-		id       string
-		kind     string
-		origName string
-		size     int64
-		width    int
-		height   int
-		hash     uint64
-		hasHash  bool
+		id        string
+		kind      string
+		origName  string
+		size      int64
+		width     int
+		height    int
+		hash      uint64
+		hasHash   bool
+		thumbPath string
 	}
 	var items []scanItem
-	if rows, err := s.db.Query(`SELECT id, kind, orig_name, size_bytes, width, height, dhash FROM assets WHERE deleted_at IS NULL`); err == nil {
+	if rows, err := s.db.Query(`SELECT id, kind, orig_name, size_bytes, width, height, dhash, thumb_path FROM assets WHERE deleted_at IS NULL`); err == nil {
 		for rows.Next() {
 			var it scanItem
 			var dhStr string
-			if rows.Scan(&it.id, &it.kind, &it.origName, &it.size, &it.width, &it.height, &dhStr) == nil {
+			if rows.Scan(&it.id, &it.kind, &it.origName, &it.size, &it.width, &it.height, &dhStr, &it.thumbPath) == nil {
 				if len(dhStr) == 16 {
 					if v, perr := strconv.ParseUint(dhStr, 16, 64); perr == nil {
 						it.hash = v
@@ -410,73 +411,121 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 	var rawGroups []rawGroup
 	grouped := make([]bool, len(items))
 
-	// 1. Visual similarity clustering via dHash (Hamming distance <= 5 + compatible aspect ratio)
+	sigCache := make(map[int][]uint8)
+	sigTried := make(map[int]bool)
+	getSig := func(idx int) ([]uint8, bool) {
+		if sigTried[idx] {
+			s, ok := sigCache[idx]
+			return s, ok
+		}
+		sigTried[idx] = true
+		tp := items[idx].thumbPath
+		if tp == "" {
+			return nil, false
+		}
+		sm := strings.TrimSuffix(tp, ".jpg") + "_sm.jpg"
+		sig, ok := media.ComputeRGBSignature(sm)
+		if !ok {
+			sig, ok = media.ComputeRGBSignature(tp)
+		}
+		if ok {
+			sigCache[idx] = sig
+		}
+		return sig, ok
+	}
+
+	compatibleAR := func(ia, ib scanItem, maxDiff float64) bool {
+		if ia.width > 0 && ia.height > 0 && ib.width > 0 && ib.height > 0 {
+			arA := float64(ia.width) / float64(ia.height)
+			arB := float64(ib.width) / float64(ib.height)
+			return math.Abs(arA-arB) <= maxDiff
+		}
+		return true
+	}
+
+	// 1. Visual similarity clustering: dHash pre-filter (<= 4 bits) + 16x16 RGB MAD (<= 14.0), no transitive chaining
 	var hashedIdx []int
 	for i, it := range items {
 		if it.hasHash && (it.kind == "image" || it.kind == "video") {
 			hashedIdx = append(hashedIdx, i)
 		}
 	}
-	parent := make([]int, len(hashedIdx))
-	for i := range parent {
-		parent[i] = i
-	}
-	var find func(int) int
-	find = func(x int) int {
-		for parent[x] != x {
-			parent[x] = parent[parent[x]]
-			x = parent[x]
-		}
-		return x
-	}
-	union := func(a, b int) {
-		ra, rb := find(a), find(b)
-		if ra != rb {
-			parent[rb] = ra
-		}
-	}
-	maxDist := make([]int, len(hashedIdx))
 	for a := 0; a < len(hashedIdx); a++ {
-		ia := items[hashedIdx[a]]
+		idxA := hashedIdx[a]
+		if grouped[idxA] {
+			continue
+		}
+		ia := items[idxA]
+		cluster := []int{idxA}
+		maxDist := 0
+		maxMAD := 0.0
+
 		for b := a + 1; b < len(hashedIdx); b++ {
-			ib := items[hashedIdx[b]]
-			if ia.kind != ib.kind {
+			idxB := hashedIdx[b]
+			if grouped[idxB] {
 				continue
 			}
-			if ia.width > 0 && ia.height > 0 && ib.width > 0 && ib.height > 0 {
-				arA := float64(ia.width) / float64(ia.height)
-				arB := float64(ib.width) / float64(ib.height)
-				if math.Abs(arA-arB) > 0.18 {
+			ib := items[idxB]
+			if ia.kind != ib.kind || !compatibleAR(ia, ib, 0.12) {
+				continue
+			}
+			dist := bits.OnesCount64(ia.hash ^ ib.hash)
+			if dist > 4 {
+				continue
+			}
+			sigA, okA := getSig(idxA)
+			sigB, okB := getSig(idxB)
+			var mad float64
+			if okA && okB {
+				mad = media.RGBSignatureMAD(sigA, sigB)
+				if mad > 14.0 {
+					continue
+				}
+			} else if dist > 2 {
+				continue
+			}
+			cluster = append(cluster, idxB)
+			if dist > maxDist {
+				maxDist = dist
+			}
+			if mad > maxMAD {
+				maxMAD = mad
+			}
+		}
+
+		if len(cluster) >= 2 {
+			for _, idx := range cluster {
+				grouped[idx] = true
+			}
+			reason := "Near-identical copy"
+			if maxDist <= 1 && maxMAD <= 8.0 {
+				reason = "Visually identical"
+			}
+			rawGroups = append(rawGroups, rawGroup{reason: reason, indices: cluster})
+		}
+	}
+
+	// Filter helper for metadata-based groups: never pair two hashed media items that are visually unrelated
+	visuallyCompatibleOrUnchecked := func(idxs []int) []int {
+		if len(idxs) < 2 {
+			return nil
+		}
+		ref := items[idxs[0]]
+		var matched []int
+		matched = append(matched, idxs[0])
+		for _, idx := range idxs[1:] {
+			cur := items[idx]
+			if ref.hasHash && cur.hasHash {
+				if !compatibleAR(ref, cur, 0.25) || bits.OnesCount64(ref.hash^cur.hash) > 8 {
 					continue
 				}
 			}
-			dist := bits.OnesCount64(ia.hash ^ ib.hash)
-			if dist <= 5 {
-				union(a, b)
-				ra := find(a)
-				if dist > maxDist[ra] {
-					maxDist[ra] = dist
-				}
-			}
+			matched = append(matched, idx)
 		}
-	}
-	clusters := make(map[int][]int)
-	for pos := range hashedIdx {
-		r := find(pos)
-		clusters[r] = append(clusters[r], hashedIdx[pos])
-	}
-	for r, idxs := range clusters {
-		if len(idxs) < 2 {
-			continue
+		if len(matched) < 2 {
+			return nil
 		}
-		for _, idx := range idxs {
-			grouped[idx] = true
-		}
-		reason := "Visually similar"
-		if maxDist[r] <= 1 {
-			reason = "Visually identical"
-		}
-		rawGroups = append(rawGroups, rawGroup{reason: reason, indices: idxs})
+		return matched
 	}
 
 	// 2. Identical non-trivial file size (> 10 KB) among remaining items
@@ -487,13 +536,14 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, idxs := range bySize {
-		if len(idxs) < 2 {
+		matched := visuallyCompatibleOrUnchecked(idxs)
+		if len(matched) < 2 {
 			continue
 		}
-		for _, idx := range idxs {
+		for _, idx := range matched {
 			grouped[idx] = true
 		}
-		rawGroups = append(rawGroups, rawGroup{reason: "Same file size", indices: idxs})
+		rawGroups = append(rawGroups, rawGroup{reason: "Same file size", indices: matched})
 	}
 
 	// 3. Identical filename (case-insensitive) among remaining items
@@ -505,13 +555,14 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, idxs := range byName {
-		if len(idxs) < 2 {
+		matched := visuallyCompatibleOrUnchecked(idxs)
+		if len(matched) < 2 {
 			continue
 		}
-		for _, idx := range idxs {
+		for _, idx := range matched {
 			grouped[idx] = true
 		}
-		rawGroups = append(rawGroups, rawGroup{reason: "Same filename", indices: idxs})
+		rawGroups = append(rawGroups, rawGroup{reason: "Same filename", indices: matched})
 	}
 
 	// Sort each group so highest-resolution / largest copy is first ("Best"), compute wasted space
