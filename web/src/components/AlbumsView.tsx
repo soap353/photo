@@ -162,17 +162,25 @@ export function AlbumsView({ albums, initialAlbumId, onClearInitialAlbum, onRefr
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-[3px]">
-            {albumAssets.map((a, idx) => (
-              <div key={a.id} onClick={() => onOpenAsset(albumAssets, idx)} className="dense-tile">
-                <img src={`/api/assets/${a.id}/thumb?size=sm`} alt={a.origName} loading="lazy" decoding="async" />
-                {a.kind === 'video' && (
-                  <div className="absolute bottom-1 right-1 bg-black/55 text-white px-1.5 py-0.5 text-[10px] font-mono">
-                    ▶ {formatDuration(a.durationSec)}
-                  </div>
-                )}
-              </div>
-            ))}
+          <div className="justified-grid" style={{ ['--row-h' as string]: '170px' }}>
+            {albumAssets.map((a, idx) => {
+              const ar = a.width > 0 && a.height > 0 ? Math.min(2.6, Math.max(0.45, a.width / a.height)) : 1.333
+              return (
+                <div
+                  key={a.id}
+                  onClick={() => onOpenAsset(albumAssets, idx)}
+                  className="justified-tile"
+                  style={{ ['--ar' as string]: ar }}
+                >
+                  <img src={`/api/assets/${a.id}/thumb?size=md`} alt={a.origName} loading="lazy" decoding="async" />
+                  {a.kind === 'video' && (
+                    <div className="absolute bottom-1 right-1 bg-black/55 text-white px-1.5 py-0.5 text-[10px] font-mono rounded-sm">
+                      ▶ {formatDuration(a.durationSec)}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
       </div>

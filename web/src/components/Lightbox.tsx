@@ -45,10 +45,13 @@ export function Lightbox({
   const [showAlbums, setShowAlbums] = useState(false)
   const [touchStartX, setTouchStartX] = useState<number | null>(null)
 
-  // Image scroll-to-zoom & drag-pan state
+  // Image scroll-to-zoom & drag-pan / swipe state
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [swipeDx, setSwipeDx] = useState(0)
   const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
+  const swipeOrigin = useRef<{ x: number; y: number; active: boolean } | null>(null)
+  const wheelSwipeLock = useRef(0)
 
   useEffect(() => {
     setPlayLive(false)
@@ -72,6 +75,16 @@ export function Lightbox({
   if (!asset) return null
 
   function handleImageWheel(e: React.WheelEvent) {
+    // Trackpad horizontal two-finger swipe to move between photos in sequence
+    if (zoom <= 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 28) {
+      const now = Date.now()
+      if (now - wheelSwipeLock.current > 320) {
+        wheelSwipeLock.current = now
+        if (e.deltaX > 0 && index < assets.length - 1) onIndexChange(index + 1)
+        if (e.deltaX < 0 && index > 0) onIndexChange(index - 1)
+      }
+      return
+    }
     if (asset.kind !== 'image' || playLive) return
     e.preventDefault()
     const delta = e.deltaY < 0 ? 0.25 : -0.25
@@ -83,21 +96,36 @@ export function Lightbox({
   }
 
   function handleMouseDown(e: React.MouseEvent) {
-    if (zoom <= 1) return
-    e.preventDefault()
-    dragOrigin.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y }
+    if (zoom > 1) {
+      e.preventDefault()
+      dragOrigin.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y }
+      return
+    }
+    if ((e.target as HTMLElement).tagName === 'VIDEO') return
+    swipeOrigin.current = { x: e.clientX, y: e.clientY, active: true }
   }
 
   function handleMouseMove(e: React.MouseEvent) {
-    if (!dragOrigin.current) return
-    setPan({
-      x: dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
-      y: dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
-    })
+    if (dragOrigin.current) {
+      setPan({
+        x: dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
+        y: dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
+      })
+      return
+    }
+    if (swipeOrigin.current?.active) {
+      setSwipeDx(e.clientX - swipeOrigin.current.x)
+    }
   }
 
   function handleMouseUp() {
     dragOrigin.current = null
+    if (swipeOrigin.current?.active) {
+      if (swipeDx < -60 && index < assets.length - 1) onIndexChange(index + 1)
+      else if (swipeDx > 60 && index > 0) onIndexChange(index - 1)
+      swipeOrigin.current = null
+      setSwipeDx(0)
+    }
   }
 
   async function toggleFavorite() {
@@ -163,13 +191,24 @@ export function Lightbox({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
-      onTouchStart={(e) => setTouchStartX(e.touches[0].clientX)}
+      onTouchStart={(e) => {
+        if (e.touches.length === 1) setTouchStartX(e.touches[0].clientX)
+      }}
+      onTouchMove={(e) => {
+        if (touchStartX !== null && e.touches.length === 1 && zoom <= 1) {
+          setSwipeDx(e.touches[0].clientX - touchStartX)
+        }
+      }}
       onTouchEnd={(e) => {
-        if (touchStartX === null || zoom > 1) return
+        if (touchStartX === null || zoom > 1) {
+          setSwipeDx(0)
+          return
+        }
         const dx = e.changedTouches[0].clientX - touchStartX
-        if (dx < -50 && index < assets.length - 1) onIndexChange(index + 1)
-        if (dx > 50 && index > 0) onIndexChange(index - 1)
+        if (dx < -40 && index < assets.length - 1) onIndexChange(index + 1)
+        if (dx > 40 && index > 0) onIndexChange(index - 1)
         setTouchStartX(null)
+        setSwipeDx(0)
       }}
     >
       {/* Top Controls (Simple on mobile: filename + Info + Close) */}
@@ -332,9 +371,9 @@ export function Lightbox({
                 }}
                 className="max-h-[82vh] max-w-full object-contain shadow-2xl select-none"
                 style={{
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                  cursor: zoom > 1 ? 'grab' : 'zoom-in',
-                  transition: dragOrigin.current ? 'none' : 'transform 120ms ease-out',
+                  transform: `translate(${zoom > 1 ? pan.x : swipeDx}px, ${zoom > 1 ? pan.y : 0}px) scale(${zoom})`,
+                  cursor: zoom > 1 ? 'grab' : 'pointer',
+                  transition: dragOrigin.current || swipeOrigin.current?.active || touchStartX !== null ? 'none' : 'transform 140ms ease-out',
                 }}
               />
               {asset.liveVideoId && (

@@ -97,10 +97,11 @@ function LumaApp() {
   }, [])
 
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 640)
-  const [cols, setCols] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('luma-zoom-cols'))
-    if (saved >= 2 && saved <= 12) return saved
-    return window.innerWidth < 640 ? 4 : 7
+  // rowHeight = target height (px) of each justified row (higher = zoomed in / larger tiles)
+  const [rowHeight, setRowHeight] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('luma-row-height'))
+    if (saved >= 70 && saved <= 320) return saved
+    return window.innerWidth < 640 ? 125 : 185
   })
 
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>('media')
@@ -141,7 +142,7 @@ function LumaApp() {
   const scrollTimer = useRef<number | undefined>(undefined)
   const gridRef = useRef<HTMLDivElement>(null)
   const pinchStartDist = useRef<number | null>(null)
-  const pinchStartCols = useRef<number>(cols)
+  const pinchStartHeight = useRef<number>(rowHeight)
   const filterMenuRef = useRef<HTMLDivElement>(null)
   const defaultsApplied = useRef(false)
   const dragDepth = useRef(0)
@@ -150,10 +151,10 @@ function LumaApp() {
   const refreshRef = useRef<() => void>(() => {})
   const PAGE_SIZE = 150
 
-  const minCols = 2
-  const maxCols = isMobile ? 6 : 12
-  const clampedCols = Math.min(maxCols, Math.max(minCols, cols))
-  const useSmallThumb = isMobile ? clampedCols >= 4 : clampedCols >= 6
+  const minRowH = isMobile ? 75 : 90
+  const maxRowH = isMobile ? 240 : 320
+  const clampedRowH = Math.min(maxRowH, Math.max(minRowH, rowHeight))
+  const useSmallThumb = clampedRowH <= 145
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -168,8 +169,8 @@ function LumaApp() {
   }, [])
 
   useEffect(() => {
-    localStorage.setItem('luma-zoom-cols', String(clampedCols))
-  }, [clampedCols])
+    localStorage.setItem('luma-row-height', String(clampedRowH))
+  }, [clampedRowH])
 
   useEffect(() => {
     document.documentElement.classList.toggle('theme-dark', theme === 'dark')
@@ -193,20 +194,20 @@ function LumaApp() {
       if (tab !== 'photos' || lightbox) return
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
-      setCols((c) => Math.min(maxCols, Math.max(minCols, e.deltaY > 0 ? c + 1 : c - 1)))
+      setRowHeight((h) => Math.min(maxRowH, Math.max(minRowH, h + (e.deltaY > 0 ? -20 : 20))))
     }
     window.addEventListener('wheel', onWheel, { passive: false })
     return () => window.removeEventListener('wheel', onWheel)
-  }, [tab, lightbox, maxCols])
+  }, [tab, lightbox, minRowH, maxRowH])
 
   useEffect(() => {
     const onScroll = () => {
       if (tab !== 'photos' || mediaAssets.length === 0 || !gridRef.current) return
       const rect = gridRef.current.getBoundingClientRect()
-      const tileWidth = rect.width / clampedCols
+      const estCols = Math.max(1, Math.round(rect.width / (clampedRowH * 1.33)))
       const scrolledIntoGrid = Math.max(0, 120 - rect.top)
-      const rowIdx = Math.floor(scrolledIntoGrid / Math.max(1, tileWidth))
-      const assetIdx = Math.min(mediaAssets.length - 1, Math.max(0, rowIdx * clampedCols))
+      const rowIdx = Math.floor(scrolledIntoGrid / Math.max(1, clampedRowH))
+      const assetIdx = Math.min(mediaAssets.length - 1, Math.max(0, rowIdx * estCols))
       const a = mediaAssets[assetIdx]
       if (a) {
         const label =
@@ -220,7 +221,7 @@ function LumaApp() {
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
-  }, [tab, mediaAssets, clampedCols, sortBy])
+  }, [tab, mediaAssets, clampedRowH, sortBy])
 
   const loadStatus = useCallback(async () => {
     const s = await api.status()
@@ -233,9 +234,6 @@ function LumaApp() {
     setSettings(cfg)
     if (!defaultsApplied.current) {
       defaultsApplied.current = true
-      if (!localStorage.getItem('luma-zoom-cols') && cfg.defaultZoom >= 2) {
-        setCols(cfg.defaultZoom)
-      }
       if (cfg.defaultSort && cfg.defaultSort in SORT_LABELS) {
         setSortBy(cfg.defaultSort as SortOption)
       }
@@ -492,7 +490,7 @@ function LumaApp() {
       const dx = e.touches[0].clientX - e.touches[1].clientX
       const dy = e.touches[0].clientY - e.touches[1].clientY
       pinchStartDist.current = Math.hypot(dx, dy)
-      pinchStartCols.current = clampedCols
+      pinchStartHeight.current = clampedRowH
     }
   }
 
@@ -501,8 +499,8 @@ function LumaApp() {
       const dx = e.touches[0].clientX - e.touches[1].clientX
       const dy = e.touches[0].clientY - e.touches[1].clientY
       const dist = Math.hypot(dx, dy)
-      const ratio = pinchStartDist.current / Math.max(1, dist)
-      setCols(Math.min(maxCols, Math.max(minCols, Math.round(pinchStartCols.current * ratio))))
+      const ratio = dist / Math.max(1, pinchStartDist.current)
+      setRowHeight(Math.min(maxRowH, Math.max(minRowH, Math.round(pinchStartHeight.current * ratio))))
     }
   }
 
@@ -731,20 +729,20 @@ function LumaApp() {
                   <span className="hidden md:inline">{selectMode ? 'Done' : 'Select'}</span>
                 </button>
                 <div className="hidden md:flex items-center gap-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} title="Zoom out" className="btn-plain p-1">
+                  <button onClick={() => setRowHeight((h) => Math.max(minRowH, h - 20))} title="Zoom out" className="btn-plain p-1">
                     <ZoomOut className="w-3.5 h-3.5" />
                   </button>
                   <input
                     type="range"
                     aria-label="Gallery zoom"
-                    min={minCols}
-                    max={maxCols}
-                    step={1}
-                    value={maxCols + minCols - clampedCols}
-                    onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
+                    min={minRowH}
+                    max={maxRowH}
+                    step={5}
+                    value={clampedRowH}
+                    onChange={(e) => setRowHeight(Number(e.target.value))}
                     className="w-20 accent-[var(--accent)] cursor-pointer"
                   />
-                  <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} title="Zoom in" className="btn-plain p-1">
+                  <button onClick={() => setRowHeight((h) => Math.min(maxRowH, h + 20))} title="Zoom in" className="btn-plain p-1">
                     <ZoomIn className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -809,17 +807,17 @@ function LumaApp() {
                     <span>{selectMode ? 'Done' : 'Select'}</span>
                   </button>
                   <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    <button onClick={() => setCols((c) => Math.min(maxCols, c + 1))} className="btn-plain p-1"><ZoomOut className="w-3.5 h-3.5" /></button>
+                    <button onClick={() => setRowHeight((h) => Math.max(minRowH, h - 20))} className="btn-plain p-1"><ZoomOut className="w-3.5 h-3.5" /></button>
                     <input
                       type="range"
-                      min={minCols}
-                      max={maxCols}
-                      step={1}
-                      value={maxCols + minCols - clampedCols}
-                      onChange={(e) => setCols(maxCols + minCols - Number(e.target.value))}
+                      min={minRowH}
+                      max={maxRowH}
+                      step={5}
+                      value={clampedRowH}
+                      onChange={(e) => setRowHeight(Number(e.target.value))}
                       className="w-24 accent-[var(--accent)]"
                     />
-                    <button onClick={() => setCols((c) => Math.max(minCols, c - 1))} className="btn-plain p-1"><ZoomIn className="w-3.5 h-3.5" /></button>
+                    <button onClick={() => setRowHeight((h) => Math.min(maxRowH, h + 20))} className="btn-plain p-1"><ZoomIn className="w-3.5 h-3.5" /></button>
                   </div>
                 </div>
 
@@ -909,15 +907,15 @@ function LumaApp() {
                     onTouchStart={handleTouchStart}
                     onTouchMove={handleTouchMove}
                     onTouchEnd={handleTouchEnd}
-                    className="grid gap-[3px] select-none"
-                    style={{ gridTemplateColumns: `repeat(${clampedCols}, minmax(0, 1fr))` }}
+                    className="justified-grid select-none"
+                    style={{ ['--row-h' as string]: `${clampedRowH}px` }}
                   >
                     {mediaAssets.map((a, idx) => (
                       <MediaTile
                         key={a.id}
                         asset={a}
                         useSmallThumb={useSmallThumb}
-                        clampedCols={clampedCols}
+                        compactOverlay={clampedRowH < 120}
                         selectMode={selectMode}
                         selected={selectedIds.has(a.id)}
                         onLongPress={() => {
