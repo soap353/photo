@@ -184,6 +184,27 @@ export function Lightbox({
 
   const metaEntries = Object.entries(asset.exif || {}).sort(([a], [b]) => a.localeCompare(b))
 
+  // Returns true if a click on an object-contain <img> landed in the empty letterbox area outside the actual photo
+  function isClickOutsideRenderedImage(e: React.MouseEvent<HTMLImageElement>): boolean {
+    const img = e.currentTarget
+    if (!img.naturalWidth || !img.naturalHeight) return false
+    const rect = img.getBoundingClientRect()
+    const natAR = img.naturalWidth / img.naturalHeight
+    const boxAR = rect.width / rect.height
+    let drawW = rect.width
+    let drawH = rect.height
+    if (natAR > boxAR) {
+      drawH = rect.width / natAR
+    } else {
+      drawW = rect.height * natAR
+    }
+    const padX = (rect.width - drawW) / 2
+    const padY = (rect.height - drawH) / 2
+    const x = e.clientX - rect.left
+    const y = e.clientY - rect.top
+    return x < padX || x > rect.width - padX || y < padY || y > rect.height - padY
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col"
@@ -306,13 +327,13 @@ export function Lightbox({
 
       {/* Main Media Stage + Details Drawer */}
       <div
-        className="flex-1 flex min-h-0 relative px-4 pb-4 gap-4"
+        className="flex-1 flex min-h-0 relative px-4 py-2 sm:px-12 sm:py-4 gap-4"
         onClick={(e) => {
           if (e.target === e.currentTarget && zoom <= 1) onClose()
         }}
       >
         <div
-          className="flex-1 relative flex items-center justify-center min-w-0 overflow-hidden"
+          className="flex-1 relative flex items-center justify-center min-w-0 min-h-0 overflow-hidden"
           onClick={(e) => {
             if (e.target === e.currentTarget && zoom <= 1) onClose()
           }}
@@ -332,7 +353,7 @@ export function Lightbox({
           }}
         >
           {index > 0 && (
-            <button onClick={() => onIndexChange(index - 1)} className="btn-plain hidden sm:flex absolute left-3 z-10 p-2">
+            <button onClick={() => onIndexChange(index - 1)} className="btn-plain hidden sm:flex absolute left-1 z-10 p-2">
               <ChevronLeft className="w-6 h-6" />
             </button>
           )}
@@ -347,7 +368,7 @@ export function Lightbox({
               onError={() => {
                 if (!videoFallback) setVideoFallback(true)
               }}
-              className="max-h-full max-w-full shadow-2xl outline-none"
+              className="w-full h-full object-contain outline-none"
             />
           ) : playLive && asset.liveVideoId ? (
             <video
@@ -357,19 +378,24 @@ export function Lightbox({
               loop
               playsInline
               onClick={() => setPlayLive(false)}
-              className="max-h-full max-w-full shadow-2xl outline-none cursor-pointer"
+              className="w-full h-full object-contain outline-none cursor-pointer"
             />
           ) : (
-            <div className="relative max-h-full max-w-full flex items-center justify-center">
+            <div className="relative w-full h-full flex items-center justify-center">
               <img
                 key={`${asset.id}-${imgFallback ? 'fb' : 'raw'}`}
                 src={imgFallback ? `/api/assets/${asset.id}/thumb?size=md` : `/api/assets/${asset.id}/file`}
                 alt={asset.origName}
                 draggable={false}
+                onClick={(e) => {
+                  if (zoom <= 1 && Math.abs(swipeDx) < 6 && isClickOutsideRenderedImage(e)) {
+                    onClose()
+                  }
+                }}
                 onError={() => {
                   if (!imgFallback) setImgFallback(true)
                 }}
-                className="max-h-[82vh] max-w-full object-contain shadow-2xl select-none"
+                className="w-full h-full object-contain select-none"
                 style={{
                   transform: `translate(${zoom > 1 ? pan.x : swipeDx}px, ${zoom > 1 ? pan.y : 0}px) scale(${zoom})`,
                   cursor: zoom > 1 ? 'grab' : 'pointer',
@@ -388,7 +414,7 @@ export function Lightbox({
           )}
 
           {index < assets.length - 1 && (
-            <button onClick={() => onIndexChange(index + 1)} className="btn-plain hidden sm:flex absolute right-3 z-10 p-2">
+            <button onClick={() => onIndexChange(index + 1)} className="btn-plain hidden sm:flex absolute right-1 z-10 p-2">
               <ChevronRight className="w-6 h-6" />
             </button>
           )}
