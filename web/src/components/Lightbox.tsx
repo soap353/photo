@@ -45,13 +45,43 @@ export function Lightbox({
   const [showAlbums, setShowAlbums] = useState(false)
   const [touchStartX, setTouchStartX] = useState<number | null>(null)
 
-  // Image scroll-to-zoom & drag-pan / swipe state
+  // Image scroll-to-zoom & drag-pan / physical carousel swipe state
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [swipeDx, setSwipeDx] = useState(0)
+  const [animTarget, setAnimTarget] = useState<{ dx: number; nextIndex: number | null } | null>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
-  const swipeOrigin = useRef<{ x: number; y: number; active: boolean } | null>(null)
+  const swipeOrigin = useRef<{ x: number; t: number; active: boolean } | null>(null)
+  const touchStartTime = useRef(0)
+  const didDrag = useRef(false)
+  const animTimer = useRef<number | null>(null)
   const wheelSwipeLock = useRef(0)
+
+  const SLIDE_GAP = 24
+
+  function getSlideStep() {
+    return (stageRef.current?.clientWidth || window.innerWidth) + SLIDE_GAP
+  }
+
+  function animateTo(nextIndex: number | null) {
+    if (animTimer.current !== null) {
+      window.clearTimeout(animTimer.current)
+      animTimer.current = null
+    }
+    const step = getSlideStep()
+    const targetDx = nextIndex === null ? 0 : nextIndex > index ? -step : step
+    setAnimTarget({ dx: targetDx, nextIndex })
+    setSwipeDx(targetDx)
+    animTimer.current = window.setTimeout(() => {
+      animTimer.current = null
+      setAnimTarget(null)
+      setSwipeDx(0)
+      if (nextIndex !== null) {
+        onIndexChange(nextIndex)
+      }
+    }, 260)
+  }
 
   useEffect(() => {
     setPlayLive(false)
@@ -63,14 +93,20 @@ export function Lightbox({
   }, [index])
 
   useEffect(() => {
+    return () => {
+      if (animTimer.current !== null) window.clearTimeout(animTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
-      if (e.key === 'ArrowRight' && index < assets.length - 1) onIndexChange(index + 1)
-      if (e.key === 'ArrowLeft' && index > 0) onIndexChange(index - 1)
+      if (e.key === 'ArrowRight' && index < assets.length - 1 && !animTarget) animateTo(index + 1)
+      if (e.key === 'ArrowLeft' && index > 0 && !animTarget) animateTo(index - 1)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [index, assets.length, onClose, onIndexChange])
+  }, [index, assets.length, animTarget, onClose, onIndexChange])
 
   if (!asset) return null
 
@@ -78,10 +114,10 @@ export function Lightbox({
     // Trackpad horizontal two-finger swipe to move between photos in sequence
     if (zoom <= 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 28) {
       const now = Date.now()
-      if (now - wheelSwipeLock.current > 320) {
+      if (now - wheelSwipeLock.current > 320 && !animTarget) {
         wheelSwipeLock.current = now
-        if (e.deltaX > 0 && index < assets.length - 1) onIndexChange(index + 1)
-        if (e.deltaX < 0 && index > 0) onIndexChange(index - 1)
+        if (e.deltaX > 0 && index < assets.length - 1) animateTo(index + 1)
+        if (e.deltaX < 0 && index > 0) animateTo(index - 1)
       }
       return
     }
@@ -95,18 +131,28 @@ export function Lightbox({
     })
   }
 
+  function applyDragResistance(rawDx: number): number {
+    if ((rawDx > 0 && index === 0) || (rawDx < 0 && index === assets.length - 1)) {
+      return rawDx * 0.25
+    }
+    return rawDx
+  }
+
   function handleMouseDown(e: React.MouseEvent) {
+    if (animTarget) return
+    didDrag.current = false
     if (zoom > 1) {
       e.preventDefault()
       dragOrigin.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y }
       return
     }
     if ((e.target as HTMLElement).tagName === 'VIDEO') return
-    swipeOrigin.current = { x: e.clientX, y: e.clientY, active: true }
+    swipeOrigin.current = { x: e.clientX, t: Date.now(), active: true }
   }
 
   function handleMouseMove(e: React.MouseEvent) {
     if (dragOrigin.current) {
+      didDrag.current = true
       setPan({
         x: dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
         y: dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
@@ -114,17 +160,33 @@ export function Lightbox({
       return
     }
     if (swipeOrigin.current?.active) {
-      setSwipeDx(e.clientX - swipeOrigin.current.x)
+      const rawDx = e.clientX - swipeOrigin.current.x
+      if (Math.abs(rawDx) > 5) didDrag.current = true
+      setSwipeDx(applyDragResistance(rawDx))
     }
   }
 
-  function handleMouseUp() {
+  function finishSwipe(rawDx: number, elapsedMs: number) {
+    const step = getSlideStep()
+    const velocity = Math.abs(rawDx) / Math.max(1, elapsedMs)
+    const threshold = Math.min(120, step * 0.22)
+    const shouldAdvance = Math.abs(rawDx) > threshold || (velocity > 0.35 && Math.abs(rawDx) > 20)
+    if (shouldAdvance && rawDx < 0 && index < assets.length - 1) {
+      animateTo(index + 1)
+    } else if (shouldAdvance && rawDx > 0 && index > 0) {
+      animateTo(index - 1)
+    } else if (swipeDx !== 0) {
+      animateTo(null)
+    }
+  }
+
+  function handleMouseUp(e: React.MouseEvent) {
     dragOrigin.current = null
     if (swipeOrigin.current?.active) {
-      if (swipeDx < -60 && index < assets.length - 1) onIndexChange(index + 1)
-      else if (swipeDx > 60 && index > 0) onIndexChange(index - 1)
+      const rawDx = e.clientX - swipeOrigin.current.x
+      const elapsed = Date.now() - swipeOrigin.current.t
       swipeOrigin.current = null
-      setSwipeDx(0)
+      finishSwipe(rawDx, elapsed)
     }
   }
 
@@ -213,23 +275,30 @@ export function Lightbox({
         if (e.target === e.currentTarget) onClose()
       }}
       onTouchStart={(e) => {
-        if (e.touches.length === 1) setTouchStartX(e.touches[0].clientX)
+        if (animTarget) return
+        if (e.touches.length === 1 && zoom <= 1) {
+          didDrag.current = false
+          setTouchStartX(e.touches[0].clientX)
+          touchStartTime.current = Date.now()
+        }
       }}
       onTouchMove={(e) => {
         if (touchStartX !== null && e.touches.length === 1 && zoom <= 1) {
-          setSwipeDx(e.touches[0].clientX - touchStartX)
+          const rawDx = e.touches[0].clientX - touchStartX
+          if (Math.abs(rawDx) > 5) didDrag.current = true
+          setSwipeDx(applyDragResistance(rawDx))
         }
       }}
       onTouchEnd={(e) => {
         if (touchStartX === null || zoom > 1) {
-          setSwipeDx(0)
+          setTouchStartX(null)
+          if (swipeDx !== 0) animateTo(null)
           return
         }
-        const dx = e.changedTouches[0].clientX - touchStartX
-        if (dx < -40 && index < assets.length - 1) onIndexChange(index + 1)
-        if (dx > 40 && index > 0) onIndexChange(index - 1)
+        const rawDx = e.changedTouches[0].clientX - touchStartX
+        const elapsed = Date.now() - touchStartTime.current
         setTouchStartX(null)
-        setSwipeDx(0)
+        finishSwipe(rawDx, elapsed)
       }}
     >
       {/* Top Controls (Simple on mobile: filename + Info + Close) */}
@@ -333,9 +402,10 @@ export function Lightbox({
         }}
       >
         <div
+          ref={stageRef}
           className="flex-1 relative flex items-center justify-center min-w-0 min-h-0 overflow-hidden"
           onClick={(e) => {
-            if (e.target === e.currentTarget && zoom <= 1) onClose()
+            if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
           }}
           onWheel={handleImageWheel}
           onMouseDown={handleMouseDown}
@@ -353,68 +423,124 @@ export function Lightbox({
           }}
         >
           {index > 0 && (
-            <button onClick={() => onIndexChange(index - 1)} className="btn-plain hidden sm:flex absolute left-1 z-10 p-2">
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                if (!animTarget) animateTo(index - 1)
+              }}
+              className="btn-plain hidden sm:flex absolute left-1 z-10 p-2"
+            >
               <ChevronLeft className="w-6 h-6" />
             </button>
           )}
 
-          {asset.kind === 'video' ? (
-            <video
-              key={`${asset.id}-${videoFallback ? 'stream' : 'raw'}`}
-              src={videoFallback ? `/api/assets/${asset.id}/stream` : `/api/assets/${asset.id}/file`}
-              controls
-              autoPlay
-              playsInline
-              onError={() => {
-                if (!videoFallback) setVideoFallback(true)
-              }}
-              className="w-full h-full object-contain outline-none"
-            />
-          ) : playLive && asset.liveVideoId ? (
-            <video
-              key={asset.liveVideoId}
-              src={`/api/assets/${asset.liveVideoId}/file`}
-              autoPlay
-              loop
-              playsInline
-              onClick={() => setPlayLive(false)}
-              className="w-full h-full object-contain outline-none cursor-pointer"
-            />
-          ) : (
-            <div className="relative w-full h-full flex items-center justify-center">
-              <img
-                key={`${asset.id}-${imgFallback ? 'fb' : 'raw'}`}
-                src={imgFallback ? `/api/assets/${asset.id}/thumb?size=md` : `/api/assets/${asset.id}/file`}
-                alt={asset.origName}
-                draggable={false}
-                onClick={(e) => {
-                  if (zoom <= 1 && Math.abs(swipeDx) < 6 && isClickOutsideRenderedImage(e)) {
-                    onClose()
-                  }
-                }}
-                onError={() => {
-                  if (!imgFallback) setImgFallback(true)
-                }}
-                className="w-full h-full object-contain select-none"
-                style={{
-                  transform: `translate(${zoom > 1 ? pan.x : swipeDx}px, ${zoom > 1 ? pan.y : 0}px) scale(${zoom})`,
-                  cursor: zoom > 1 ? 'grab' : 'pointer',
-                  transition: dragOrigin.current || swipeOrigin.current?.active || touchStartX !== null ? 'none' : 'transform 140ms ease-out',
-                }}
-              />
-              {asset.liveVideoId && (
-                <button
-                  onClick={() => setPlayLive(true)}
-                  className="btn-plain btn-accent absolute top-3 left-3 text-xs tracking-wider"
+          <div
+            className="relative w-full h-full"
+            style={{
+              transform: zoom > 1 ? 'none' : `translate3d(${swipeDx}px, 0, 0)`,
+              transition: animTarget ? 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+              willChange: 'transform',
+            }}
+          >
+            {([-1, 0, 1] as const).map((offset) => {
+              const slideAsset = assets[index + offset]
+              if (!slideAsset) return null
+              const isCurrent = offset === 0
+              return (
+                <div
+                  key={slideAsset.id}
+                  className="absolute inset-0 flex items-center justify-center"
+                  style={{
+                    transform:
+                      offset === 0
+                        ? 'translate3d(0, 0, 0)'
+                        : `translate3d(calc(${offset * 100}% + ${offset * SLIDE_GAP}px), 0, 0)`,
+                  }}
+                  onClick={(e) => {
+                    if (isCurrent && e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
+                  }}
                 >
-                  ▶ LIVE
-                </button>
-              )}
-            </div>
-          )}
+                  {slideAsset.kind === 'video' ? (
+                    isCurrent ? (
+                      <video
+                        key={`${slideAsset.id}-${videoFallback ? 'stream' : 'raw'}`}
+                        src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : `/api/assets/${slideAsset.id}/file`}
+                        controls
+                        autoPlay
+                        playsInline
+                        onError={() => {
+                          if (!videoFallback) setVideoFallback(true)
+                        }}
+                        className="w-full h-full object-contain outline-none"
+                      />
+                    ) : (
+                      <video
+                        src={`/api/assets/${slideAsset.id}/file`}
+                        preload="metadata"
+                        muted
+                        playsInline
+                        className="w-full h-full object-contain outline-none pointer-events-none"
+                      />
+                    )
+                  ) : isCurrent && playLive && slideAsset.liveVideoId ? (
+                    <video
+                      key={slideAsset.liveVideoId}
+                      src={`/api/assets/${slideAsset.liveVideoId}/file`}
+                      autoPlay
+                      loop
+                      playsInline
+                      onClick={() => setPlayLive(false)}
+                      className="w-full h-full object-contain outline-none cursor-pointer"
+                    />
+                  ) : (
+                    <div className="relative w-full h-full flex items-center justify-center">
+                      <img
+                        key={isCurrent ? `${slideAsset.id}-${imgFallback ? 'fb' : 'raw'}` : slideAsset.id}
+                        src={isCurrent && imgFallback ? `/api/assets/${slideAsset.id}/thumb?size=md` : `/api/assets/${slideAsset.id}/file`}
+                        alt={slideAsset.origName}
+                        draggable={false}
+                        onClick={(e) => {
+                          if (isCurrent && zoom <= 1 && !didDrag.current && isClickOutsideRenderedImage(e)) {
+                            onClose()
+                          }
+                        }}
+                        onError={() => {
+                          if (isCurrent && !imgFallback) setImgFallback(true)
+                        }}
+                        className="w-full h-full object-contain select-none"
+                        style={
+                          isCurrent
+                            ? {
+                                transform: zoom > 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
+                                cursor: zoom > 1 ? 'grab' : 'pointer',
+                                transition: dragOrigin.current ? 'none' : 'transform 140ms ease-out',
+                              }
+                            : { cursor: 'pointer' }
+                        }
+                      />
+                      {isCurrent && slideAsset.liveVideoId && (
+                        <button
+                          onClick={() => setPlayLive(true)}
+                          className="btn-plain btn-accent absolute top-3 left-3 text-xs tracking-wider"
+                        >
+                          ▶ LIVE
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
 
           {index < assets.length - 1 && (
-            <button onClick={() => onIndexChange(index + 1)} className="btn-plain hidden sm:flex absolute right-1 z-10 p-2">
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                if (!animTarget) animateTo(index + 1)
+              }}
+              className="btn-plain hidden sm:flex absolute right-1 z-10 p-2"
+            >
               <ChevronRight className="w-6 h-6" />
             </button>
           )}
