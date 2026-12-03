@@ -825,29 +825,6 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
 
           {subTab === 'cleanup' && (
             <section className="space-y-5 text-xs">
-              <div className="space-y-2">
-                <div className="text-sm font-semibold">Largest Files</div>
-                {cleanup.largest.length === 0 ? (
-                  <div className="glass rounded-2xl p-6 text-center" style={{ color: 'var(--text-secondary)' }}>No files yet.</div>
-                ) : (
-                  <div className="glass rounded-2xl divide-y" style={{ borderColor: 'var(--glass-border)' }}>
-                    {cleanup.largest.slice(0, 10).map((a) => (
-                      <div key={a.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="font-medium truncate">{a.origName}</div>
-                          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                            {formatBytes(a.sizeBytes)} · {a.kind} · {a.dateGroup}
-                          </div>
-                        </div>
-                        <button onClick={() => trashFromCleanup(a.id)} className="btn-plain btn-danger shrink-0">
-                          Trash
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
