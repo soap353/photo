@@ -4,7 +4,6 @@ import {
   ChevronRight,
   FileText,
   FolderHeart,
-  FolderOpen,
   HardDrive,
   Heart,
   Image as ImageIcon,
@@ -25,7 +24,6 @@ export type NavSection =
   | 'favorites'
   | 'albums'
   | 'tags'
-  | 'folders'
   | 'utilities'
   | 'trash'
   | 'locked'
@@ -166,16 +164,6 @@ export function Sidebar({
         <button onClick={() => onNavigate('tags')} className={itemCls(active === 'tags')} style={itemStyle(active === 'tags')} title="Tags">
           <Tag className="w-4 h-4 shrink-0" />
           {!collapsed && <span>Tags</span>}
-        </button>
-
-        <button
-          onClick={() => onNavigate('folders', 'storage')}
-          className={itemCls(active === 'folders')}
-          style={itemStyle(active === 'folders')}
-          title="Folders"
-        >
-          <FolderOpen className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>Folders</span>}
         </button>
 
         <button

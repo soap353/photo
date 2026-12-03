@@ -249,13 +249,11 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
   }
 
   const pageTitle =
-    subTab === 'storage'
-      ? 'Storage'
-      : subTab === 'trash'
-        ? `Trash (${trash.length})`
-        : subTab === 'cleanup'
-          ? 'Utilities'
-          : 'Settings'
+    subTab === 'trash'
+      ? `Trash (${trash.length})`
+      : subTab === 'cleanup'
+        ? 'Utilities'
+        : 'Settings'
 
   return (
     <div className="max-w-3xl mx-auto space-y-5 px-1 sm:px-0">
@@ -266,7 +264,7 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
 
       {/* Page Body */}
       <div className="space-y-5">
-          {subTab === 'general' && (
+          {(subTab === 'general' || subTab === 'storage') && (
             <>
               {/* Appearance */}
               <section className="glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -585,11 +583,6 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
                   </div>
                 </section>
               )}
-            </>
-          )}
-
-          {subTab === 'storage' && (
-            <>
               {/* Storage Ratio & Usage Bar */}
               {disk && disk.diskTotalBytes > 0 && (() => {
                 const pct = Math.min(100, Math.max(1, Math.round((disk.diskUsedBytes / disk.diskTotalBytes) * 100)))

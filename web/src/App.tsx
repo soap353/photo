@@ -584,13 +584,11 @@ function LumaApp() {
 
   const activeNavSection: NavSection =
     tab === 'settings'
-      ? settingsSubTab === 'storage'
-        ? 'folders'
-        : settingsSubTab === 'cleanup'
-          ? 'utilities'
-          : settingsSubTab === 'trash'
-            ? 'trash'
-            : 'settings'
+      ? settingsSubTab === 'cleanup'
+        ? 'utilities'
+        : settingsSubTab === 'trash'
+          ? 'trash'
+          : 'settings'
       : tab === 'albums'
         ? 'albums'
         : tab === 'files'
@@ -618,7 +616,7 @@ function LumaApp() {
       navigate('albums')
     } else if (section === 'files') {
       navigate('files')
-    } else if (section === 'folders' || section === 'utilities' || section === 'trash' || section === 'settings') {
+    } else if (section === 'utilities' || section === 'trash' || section === 'settings') {
       setSettingsSubTab(sub || 'general')
       navigate('settings')
     }
