@@ -265,6 +265,12 @@ export function Lightbox({
   const activeVideoRef = useRef<HTMLVideoElement | null>(null)
 
   useEffect(() => {
+    if (zoom > 1) {
+      setUiHidden(true)
+    }
+  }, [zoom])
+
+  useEffect(() => {
     stopPanCoast()
     setPlayLive(false)
     setVideoFallback(false)
