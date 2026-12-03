@@ -159,6 +159,29 @@ export function getCachedSync(url: string): string | null {
   return hit.url
 }
 
+export function warmThumbCache(url: string) {
+  if (ramLRU.has(url) || inflight.has(url)) return
+  const work = (async () => {
+    const fromIDB = await idbGet(url)
+    if (fromIDB) {
+      return putRam(url, fromIDB)
+    }
+    const res = await fetch(url, { credentials: 'same-origin', cache: 'force-cache' })
+    if (!res.ok) return url
+    const blob = await res.blob()
+    if (blob.size > 0 && blob.size < 2 * 1024 * 1024) {
+      void idbPut(url, blob)
+      return putRam(url, blob)
+    }
+    return url
+  })()
+    .catch(() => url)
+    .finally(() => {
+      inflight.delete(url)
+    })
+  inflight.set(url, work)
+}
+
 export async function getOrFetchCachedMedia(url: string): Promise<string> {
   const ram = getCachedSync(url)
   if (ram) return ram

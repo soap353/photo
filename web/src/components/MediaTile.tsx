@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Heart } from 'lucide-react'
 import { Asset, formatDuration, onFirstVideoFrame } from '../api'
-import { getCachedSync } from '../utils/mediaCache'
+import { getCachedSync, warmThumbCache } from '../utils/mediaCache'
 
-// Dual viewport observers: prioritize on-screen tiles (high) while preloading nearby tiles (low)
+// Dual viewport observers: render within ~3 rows (650px), prioritize on-screen tiles (100px)
 type VisCallback = (visible: boolean) => void
 const nearCallbacks = new WeakMap<Element, VisCallback>()
 const visCallbacks = new WeakMap<Element, VisCallback>()
@@ -24,7 +24,7 @@ function observeTile(el: Element, onNear: VisCallback, onVis: VisCallback): () =
           if (fn) fn(e.isIntersecting)
         }
       },
-      { rootMargin: '1400px 0px' },
+      { rootMargin: '650px 0px' },
     )
   }
   if (!visObserver) {
@@ -174,6 +174,9 @@ export function MediaTile({
           alt={asset.origName}
           decoding="async"
           fetchPriority={isVisible ? 'high' : 'low'}
+          onLoad={() => {
+            if (rawThumbUrl) warmThumbCache(rawThumbUrl)
+          }}
           onError={() => setThumbErr(true)}
         />
       ) : null}
