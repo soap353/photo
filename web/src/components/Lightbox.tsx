@@ -46,6 +46,7 @@ export function Lightbox({
 }: Props) {
   const asset = assets[index]
   const [showInfo, setShowInfo] = useState(false)
+  const [uiHidden, setUiHidden] = useState(false)
   const [showAllMeta, setShowAllMeta] = useState(false)
   const [playLive, setPlayLive] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
@@ -490,14 +491,15 @@ export function Lightbox({
         finishSwipe(rawDx, elapsed)
       }}
     >
-      {/* Top Controls (Simple on mobile: filename + Info + Close) */}
+      {/* Top Controls (Floating over edge-to-edge stage; fades out when item is clicked) */}
       <div
-        className="flex items-center justify-between gap-2 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 z-10"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) onClose()
-        }}
+        className="absolute top-0 inset-x-0 flex items-center justify-between gap-2 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4 z-20 transition-opacity duration-200 pointer-events-none"
+        style={{ opacity: uiHidden ? 0 : 1 }}
       >
-        <div className="glass-strong px-3 py-2 flex items-center gap-2.5 min-w-0">
+        <div
+          className="glass-strong px-3 py-2 flex items-center gap-2.5 min-w-0"
+          style={{ pointerEvents: uiHidden ? 'none' : 'auto' }}
+        >
           <span className="text-xs font-medium truncate max-w-[170px] sm:max-w-xs">{asset.origName}</span>
           <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-secondary)' }}>
             {asset.dateGroup}
@@ -516,7 +518,10 @@ export function Lightbox({
         </div>
 
         {/* Desktop full toolbar */}
-        <div className="hidden sm:flex glass-strong px-3 py-2 items-center gap-3.5">
+        <div
+          className="hidden sm:flex glass-strong px-3 py-2 items-center gap-3.5"
+          style={{ pointerEvents: uiHidden ? 'none' : 'auto' }}
+        >
           <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
             <Heart
               className="w-4 h-4"
@@ -546,7 +551,10 @@ export function Lightbox({
         </div>
 
         {/* Mobile minimal top controls */}
-        <div className="flex sm:hidden glass-strong px-3 py-2 items-center gap-4 shrink-0">
+        <div
+          className="flex sm:hidden glass-strong px-3 py-2 items-center gap-4 shrink-0"
+          style={{ pointerEvents: uiHidden ? 'none' : 'auto' }}
+        >
           <button
             onClick={() => setShowInfo((v) => !v)}
             title="Details & Metadata"
@@ -583,9 +591,9 @@ export function Lightbox({
         </div>
       )}
 
-      {/* Main Media Stage + Details Drawer */}
+      {/* Main Media Stage (edge-to-edge, zero side padding) + Details Drawer */}
       <div
-        className="flex-1 flex min-h-0 relative px-4 py-2 sm:px-12 sm:py-4 gap-4"
+        className="flex-1 flex min-h-0 relative p-0"
         onClick={(e) => {
           if (e.target === e.currentTarget && zoom <= 1) onClose()
         }}
@@ -618,7 +626,8 @@ export function Lightbox({
                 const cur = flushPendingAnimation()
                 if (cur > 0) animateTo(cur - 1, cur)
               }}
-              className="btn-plain hidden sm:flex absolute left-1 z-10 p-2"
+              className="btn-plain hidden sm:flex absolute left-2 z-10 p-2 transition-opacity duration-200"
+              style={{ opacity: uiHidden ? 0 : 1, pointerEvents: uiHidden ? 'none' : 'auto' }}
             >
               <ChevronLeft className="w-6 h-6" />
             </button>
@@ -678,13 +687,18 @@ export function Lightbox({
                           autoPlay
                           playsInline
                           onClick={(e) => {
+                            if (didDrag.current) return
+                            const rect = e.currentTarget.getBoundingClientRect()
+                            const y = e.clientY - rect.top
+                            if (y >= rect.height - 56) return
                             if (
                               zoom <= 1 &&
-                              !didDrag.current &&
                               isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height, 56)
                             ) {
                               e.preventDefault()
                               onClose()
+                            } else {
+                              setUiHidden((v) => !v)
                             }
                           }}
                           onError={() => {
@@ -762,13 +776,15 @@ export function Lightbox({
                         alt={slideAsset.origName}
                         draggable={false}
                         onClick={(e) => {
+                          if (didDrag.current) return
                           if (
                             isCurrent &&
                             zoom <= 1 &&
-                            !didDrag.current &&
                             isClickOutsideRenderedMedia(e, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)
                           ) {
                             onClose()
+                          } else if (isCurrent) {
+                            setUiHidden((v) => !v)
                           }
                         }}
                         onError={() => {
@@ -810,7 +826,8 @@ export function Lightbox({
                 const cur = flushPendingAnimation()
                 if (cur < assets.length - 1) animateTo(cur + 1, cur)
               }}
-              className="btn-plain hidden sm:flex absolute right-1 z-10 p-2"
+              className="btn-plain hidden sm:flex absolute right-2 z-10 p-2 transition-opacity duration-200"
+              style={{ opacity: uiHidden ? 0 : 1, pointerEvents: uiHidden ? 'none' : 'auto' }}
             >
               <ChevronRight className="w-6 h-6" />
             </button>
@@ -970,8 +987,11 @@ export function Lightbox({
         )}
       </div>
 
-      {/* Mobile Bottom Action Bar */}
-      <div className="flex sm:hidden glass-strong px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] items-center justify-around z-10">
+      {/* Mobile Bottom Action Bar (fades out/in with UI toggle) */}
+      <div
+        className="flex sm:hidden glass-strong absolute bottom-0 inset-x-0 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] items-center justify-around z-20 transition-opacity duration-200"
+        style={{ opacity: uiHidden ? 0 : 1, pointerEvents: uiHidden ? 'none' : 'auto' }}
+      >
         <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
           <Heart className="w-5 h-5" fill={asset.isFavorite ? '#fb7185' : 'none'} color={asset.isFavorite ? '#fb7185' : 'currentColor'} />
         </button>
