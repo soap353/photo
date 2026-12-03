@@ -284,3 +284,40 @@ export function formatDuration(sec: number): string {
   const s = Math.floor(sec % 60)
   return `${m}:${s.toString().padStart(2, '0')}`
 }
+
+// Fires only after the browser's video compositor has painted a decoded frame, preventing grey flashes.
+export function onFirstVideoFrame(video: HTMLVideoElement, onReady: () => void): () => void {
+  let cancelled = false
+  let rafId = 0
+  let rvfcId = 0
+  const fire = () => {
+    if (cancelled) return
+    rafId = requestAnimationFrame(() => {
+      if (!cancelled) onReady()
+    })
+  }
+  const ext = video as HTMLVideoElement & {
+    requestVideoFrameCallback?: (cb: () => void) => number
+    cancelVideoFrameCallback?: (id: number) => void
+  }
+  if (typeof ext.requestVideoFrameCallback === 'function') {
+    rvfcId = ext.requestVideoFrameCallback(fire)
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(rafId)
+      ext.cancelVideoFrameCallback?.(rvfcId)
+    }
+  }
+  const onTime = () => {
+    if (video.currentTime > 0) {
+      video.removeEventListener('timeupdate', onTime)
+      fire()
+    }
+  }
+  video.addEventListener('timeupdate', onTime)
+  return () => {
+    cancelled = true
+    cancelAnimationFrame(rafId)
+    video.removeEventListener('timeupdate', onTime)
+  }
+}

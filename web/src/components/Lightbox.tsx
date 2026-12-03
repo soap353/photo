@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { Album, api, Asset, formatBytes, formatDuration } from '../api'
+import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
 
 interface Props {
   assets: Asset[]
@@ -84,6 +84,8 @@ export function Lightbox({
     }, 260)
   }
 
+  const activeVideoRef = useRef<HTMLVideoElement | null>(null)
+
   useEffect(() => {
     setPlayLive(false)
     setVideoFallback(false)
@@ -93,6 +95,13 @@ export function Lightbox({
     setPan({ x: 0, y: 0 })
     setShowAllMeta(false)
   }, [index])
+
+  useEffect(() => {
+    const v = activeVideoRef.current
+    if (!v) return
+    setVideoReady(false)
+    return onFirstVideoFrame(v, () => setVideoReady(true))
+  }, [index, videoFallback, playLive])
 
   useEffect(() => {
     return () => {
@@ -465,7 +474,7 @@ export function Lightbox({
                   {slideAsset.kind === 'video' ? (
                     isCurrent ? (
                       <div className="relative w-full h-full flex items-center justify-center">
-                        {!videoReady && slideAsset.hasThumb && (
+                        {slideAsset.hasThumb && (
                           <img
                             src={`/api/assets/${slideAsset.id}/thumb?size=md`}
                             alt={slideAsset.origName}
@@ -473,25 +482,31 @@ export function Lightbox({
                           />
                         )}
                         <video
+                          ref={activeVideoRef}
                           key={`${slideAsset.id}-${videoFallback ? 'stream' : 'raw'}`}
                           src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : `/api/assets/${slideAsset.id}/file`}
-                          poster={slideAsset.hasThumb ? `/api/assets/${slideAsset.id}/thumb?size=md` : undefined}
                           controls
                           autoPlay
                           playsInline
-                          onLoadedData={() => setVideoReady(true)}
-                          onPlaying={() => setVideoReady(true)}
                           onError={() => {
                             if (!videoFallback) setVideoFallback(true)
                           }}
                           className="absolute inset-0 w-full h-full object-contain outline-none"
-                          style={{ opacity: videoReady || !slideAsset.hasThumb ? 1 : 0 }}
+                          style={{
+                            opacity: videoReady || !slideAsset.hasThumb ? 1 : 0,
+                            transition: 'opacity 140ms ease-out',
+                          }}
                         />
                       </div>
+                    ) : slideAsset.hasThumb ? (
+                      <img
+                        src={`/api/assets/${slideAsset.id}/thumb?size=md`}
+                        alt={slideAsset.origName}
+                        className="w-full h-full object-contain select-none pointer-events-none"
+                      />
                     ) : (
                       <video
                         src={`/api/assets/${slideAsset.id}/file`}
-                        poster={slideAsset.hasThumb ? `/api/assets/${slideAsset.id}/thumb?size=md` : undefined}
                         preload="metadata"
                         muted
                         playsInline
@@ -499,16 +514,27 @@ export function Lightbox({
                       />
                     )
                   ) : isCurrent && playLive && slideAsset.liveVideoId ? (
-                    <video
-                      key={slideAsset.liveVideoId}
-                      src={`/api/assets/${slideAsset.liveVideoId}/file`}
-                      poster={slideAsset.hasThumb ? `/api/assets/${slideAsset.id}/thumb?size=md` : undefined}
-                      autoPlay
-                      loop
-                      playsInline
-                      onClick={() => setPlayLive(false)}
-                      className="w-full h-full object-contain outline-none cursor-pointer"
-                    />
+                    <div className="relative w-full h-full flex items-center justify-center">
+                      <img
+                        src={`/api/assets/${slideAsset.id}/file`}
+                        alt={slideAsset.origName}
+                        className="w-full h-full object-contain select-none pointer-events-none"
+                      />
+                      <video
+                        ref={activeVideoRef}
+                        key={slideAsset.liveVideoId}
+                        src={`/api/assets/${slideAsset.liveVideoId}/file`}
+                        autoPlay
+                        loop
+                        playsInline
+                        onClick={() => setPlayLive(false)}
+                        className="absolute inset-0 w-full h-full object-contain outline-none cursor-pointer"
+                        style={{
+                          opacity: videoReady ? 1 : 0,
+                          transition: 'opacity 140ms ease-out',
+                        }}
+                      />
+                    </div>
                   ) : (
                     <div className="relative w-full h-full flex items-center justify-center">
                       <img

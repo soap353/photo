@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Heart } from 'lucide-react'
-import { Asset, formatDuration } from '../api'
+import { Asset, formatDuration, onFirstVideoFrame } from '../api'
 
 interface Props {
   asset: Asset
@@ -36,20 +36,33 @@ export function MediaTile({
   onClick,
   onLongPress,
 }: Props) {
+  const [prebuffer, setPrebuffer] = useState(false)
   const [hoverPlay, setHoverPlay] = useState(false)
   const [hoverReady, setHoverReady] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
   const [thumbErr, setThumbErr] = useState(false)
+  const prebufferTimer = useRef<number | undefined>(undefined)
   const hoverTimer = useRef<number | undefined>(undefined)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
   const longPressTimer = useRef<number | undefined>(undefined)
   const longPressed = useRef(false)
 
   useEffect(() => {
     return () => {
+      window.clearTimeout(prebufferTimer.current)
       window.clearTimeout(hoverTimer.current)
       window.clearTimeout(longPressTimer.current)
     }
   }, [])
+
+  useEffect(() => {
+    if (!hoverPlay) return
+    const v = videoRef.current
+    if (!v) return
+    const cleanup = onFirstVideoFrame(v, () => setHoverReady(true))
+    v.play().catch(() => {})
+    return cleanup
+  }, [hoverPlay, videoFallback, asset.id])
 
   const canHoverPlay = asset.kind === 'video' || Boolean(asset.liveVideoId) || isAnimatedImage(asset)
 
@@ -84,13 +97,20 @@ export function MediaTile({
       onTouchMove={clearLongPress}
       onMouseEnter={() => {
         if (selectMode || !canHoverPlay) return
+        window.clearTimeout(prebufferTimer.current)
         window.clearTimeout(hoverTimer.current)
+        prebufferTimer.current = window.setTimeout(() => {
+          setPrebuffer(true)
+        }, 350)
         hoverTimer.current = window.setTimeout(() => {
+          setPrebuffer(true)
           setHoverPlay(true)
         }, 1500)
       }}
       onMouseLeave={() => {
+        window.clearTimeout(prebufferTimer.current)
         window.clearTimeout(hoverTimer.current)
+        setPrebuffer(false)
         setHoverPlay(false)
         setHoverReady(false)
         setVideoFallback(false)
@@ -115,32 +135,32 @@ export function MediaTile({
         />
       )}
 
-      {hoverPlay && asset.liveVideoId && (
+      {prebuffer && asset.liveVideoId && (
         <video
+          ref={videoRef}
           src={`/api/assets/${asset.liveVideoId}/file`}
-          autoPlay
+          preload="auto"
           loop
           muted
           playsInline
-          onPlaying={() => setHoverReady(true)}
-          className="absolute inset-0 w-full h-full object-cover"
-          style={{ opacity: hoverReady ? 1 : 0 }}
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          style={{ opacity: hoverReady ? 1 : 0, transition: 'opacity 140ms ease-out' }}
         />
       )}
-      {hoverPlay && !asset.liveVideoId && asset.kind === 'video' && (
+      {prebuffer && !asset.liveVideoId && asset.kind === 'video' && (
         <video
+          ref={videoRef}
           key={`${asset.id}-${videoFallback ? 'stream' : 'raw'}`}
           src={videoFallback ? `/api/assets/${asset.id}/stream` : `/api/assets/${asset.id}/file`}
-          autoPlay
+          preload="auto"
           loop
           muted
           playsInline
-          onPlaying={() => setHoverReady(true)}
           onError={() => {
             if (!videoFallback) setVideoFallback(true)
           }}
-          className="absolute inset-0 w-full h-full object-cover"
-          style={{ opacity: hoverReady ? 1 : 0 }}
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          style={{ opacity: hoverReady ? 1 : 0, transition: 'opacity 140ms ease-out' }}
         />
       )}
       {hoverPlay && isAnimatedImage(asset) && (
@@ -148,8 +168,8 @@ export function MediaTile({
           src={`/api/assets/${asset.id}/file`}
           alt={asset.origName}
           onLoad={() => setHoverReady(true)}
-          className="absolute inset-0 w-full h-full object-cover"
-          style={{ opacity: hoverReady ? 1 : 0 }}
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          style={{ opacity: hoverReady ? 1 : 0, transition: 'opacity 140ms ease-out' }}
         />
       )}
 
