@@ -95,6 +95,9 @@ export interface DiskStats {
   filesBytes: number
   trashBytes: number
   thumbsBytes: number
+  diskTotalBytes: number
+  diskFreeBytes: number
+  diskUsedBytes: number
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {

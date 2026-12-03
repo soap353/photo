@@ -765,12 +765,21 @@ func (s *Server) handleDiskStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	diskTotal, diskFree := getDiskUsage(s.ingestor.PrimaryStorageDir())
+	var diskUsed int64
+	if diskTotal >= diskFree {
+		diskUsed = diskTotal - diskFree
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"photosBytes": photosBytes,
-		"videosBytes": videosBytes,
-		"filesBytes":  filesBytes,
-		"trashBytes":  trashBytes,
-		"thumbsBytes": thumbsBytes,
+		"photosBytes":    photosBytes,
+		"videosBytes":    videosBytes,
+		"filesBytes":     filesBytes,
+		"trashBytes":     trashBytes,
+		"thumbsBytes":    thumbsBytes,
+		"diskTotalBytes": diskTotal,
+		"diskFreeBytes":  diskFree,
+		"diskUsedBytes":  diskUsed,
 	})
 }
 

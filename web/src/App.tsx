@@ -20,7 +20,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { Album, api, AppSettings, Asset, StatusResponse } from './api'
+import { Album, api, AppSettings, Asset, DiskStats, StatusResponse } from './api'
 import { AuthGate } from './components/AuthGate'
 import { Lightbox } from './components/Lightbox'
 import { AlbumsView } from './components/AlbumsView'
@@ -75,6 +75,7 @@ export default function App() {
 function LumaApp() {
   const [status, setStatus] = useState<StatusResponse | null>(null)
   const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [diskStats, setDiskStats] = useState<DiskStats | null>(null)
   const [tab, setTabState] = useState<Tab>(() => tabFromPath(window.location.pathname))
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     localStorage.getItem('luma-theme') === 'light' ? 'light' : 'dark'
@@ -150,8 +151,8 @@ function LumaApp() {
   const refreshRef = useRef<() => void>(() => {})
   const PAGE_SIZE = 150
 
-  const minRowH = isMobile ? 75 : 90
-  const maxRowH = isMobile ? 240 : 320
+  const minRowH = isMobile ? 48 : 55
+  const maxRowH = isMobile ? 360 : 520
   const clampedRowH = Math.min(maxRowH, Math.max(minRowH, rowHeight))
   const useSmallThumb = clampedRowH <= 145
 
@@ -241,7 +242,7 @@ function LumaApp() {
   }, [])
 
   const loadLibrary = useCallback(async () => {
-    const [mRes, fRes, aRes, tRes, memRes] = await Promise.all([
+    const [mRes, fRes, aRes, tRes, memRes, dRes] = await Promise.all([
       api.listAssets({
         kind: mediaFilter === 'favorites' ? 'media' : mediaFilter,
         favorite: mediaFilter === 'favorites',
@@ -255,6 +256,7 @@ function LumaApp() {
       api.listAlbums(),
       api.listTags(),
       api.memories().catch(() => ({ date: '', count: 0, assets: [] })),
+      api.diskStats().catch(() => null),
     ])
     setMediaAssets(mRes.assets)
     setHasMore(Boolean(mRes.hasMore))
@@ -262,6 +264,7 @@ function LumaApp() {
     setAlbums(aRes.albums)
     setTags(tRes.tags)
     setMemories(memRes.assets || [])
+    if (dRes) setDiskStats(dRes)
   }, [mediaFilter, search, activeTag, sortBy])
 
   const loadMore = useCallback(async () => {
@@ -831,6 +834,7 @@ function LumaApp() {
           }}
           uploadPct={uploadPct}
           uploadCount={uploadCount}
+          diskStats={diskStats}
         />
 
         <main className="flex-1 min-w-0 px-3 sm:px-6 pt-3 pb-20 sm:pb-12">

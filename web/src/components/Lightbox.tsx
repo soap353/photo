@@ -136,7 +136,7 @@ export function Lightbox({
     e.preventDefault()
     const delta = e.deltaY < 0 ? 0.25 : -0.25
     setZoom((prev) => {
-      const next = Math.min(5, Math.max(1, Number((prev + delta).toFixed(2))))
+      const next = Math.min(8, Math.max(1, Number((prev + delta).toFixed(2))))
       if (next === 1) setPan({ x: 0, y: 0 })
       return next
     })

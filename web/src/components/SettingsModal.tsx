@@ -257,7 +257,7 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
           {(
             [
               ['general', 'General'],
-              ['storage', 'Storage & RAID'],
+              ['storage', 'Storage'],
               ['trash', `Trash (${trash.length})`],
               ['cleanup', 'Cleanup'],
             ] as const
@@ -599,6 +599,28 @@ export function SettingsPage({ status, theme, initialTab, onThemeChange, onLibra
 
           {subTab === 'storage' && (
             <>
+              {/* Storage Ratio & Usage Bar */}
+              {disk && disk.diskTotalBytes > 0 && (() => {
+                const pct = Math.min(100, Math.max(1, Math.round((disk.diskUsedBytes / disk.diskTotalBytes) * 100)))
+                const lumaUsed = disk.photosBytes + disk.videosBytes + disk.filesBytes + disk.trashBytes + disk.thumbsBytes
+                return (
+                  <section className="glass rounded-2xl p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold">Storage Usage</span>
+                      <span className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {formatBytes(disk.diskUsedBytes)} / {formatBytes(disk.diskTotalBytes)} ({pct}% used · {formatBytes(disk.diskFreeBytes)} available)
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--pill-active)' }}>
+                      <div className="h-full transition-all" style={{ width: `${pct}%`, background: 'var(--accent)' }} />
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Luma library: {formatBytes(lumaUsed)} ({formatBytes(disk.photosBytes)} photos · {formatBytes(disk.videosBytes)} videos · {formatBytes(disk.filesBytes)} files)
+                    </div>
+                  </section>
+                )
+              })()}
+
               {/* Custom Primary Storage Folder */}
               <section className="glass rounded-2xl p-4 space-y-2.5 text-xs">
                 <div className="flex items-center gap-1.5 text-sm font-semibold">

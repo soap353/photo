@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/soap353/photo/internal/api"
 	"github.com/soap353/photo/internal/auth"
@@ -352,7 +353,15 @@ func TestCustomStorageRAIDMirrorAndTrash(t *testing.T) {
 	if !findFile(customDir, "mirrored.png") {
 		t.Fatalf("expected file in custom primary storage dir")
 	}
-	if !findFile(mirrorDir, "mirrored.png") {
+	mirrored := false
+	for i := 0; i < 50; i++ {
+		if findFile(mirrorDir, "mirrored.png") {
+			mirrored = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !mirrored {
 		t.Fatalf("expected file mirrored in RAID-1 mirror dir")
 	}
 

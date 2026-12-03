@@ -5,6 +5,7 @@ import {
   FileText,
   FolderHeart,
   FolderOpen,
+  HardDrive,
   Heart,
   Image as ImageIcon,
   Lock,
@@ -16,7 +17,7 @@ import {
   Upload,
   Wrench,
 } from 'lucide-react'
-import { Album } from '../api'
+import { Album, DiskStats, formatBytes } from '../api'
 
 export type NavSection =
   | 'photos'
@@ -39,6 +40,7 @@ interface Props {
   onSelectAlbum: (albumId: string) => void
   uploadPct: number | null
   uploadCount: number
+  diskStats: DiskStats | null
 }
 
 export function Sidebar({
@@ -50,6 +52,7 @@ export function Sidebar({
   onSelectAlbum,
   uploadPct,
   uploadCount,
+  diskStats,
 }: Props) {
   const [albumsOpen, setAlbumsOpen] = useState(true)
 
@@ -231,6 +234,39 @@ export function Sidebar({
           </div>
         </div>
       )}
+
+      {/* Storage Ratio Widget at Bottom of Sidebar */}
+      {diskStats && diskStats.diskTotalBytes > 0 && (() => {
+        const pct = Math.min(100, Math.max(1, Math.round((diskStats.diskUsedBytes / diskStats.diskTotalBytes) * 100)))
+        return (
+          <button
+            onClick={() => onNavigate('settings', 'storage')}
+            title={`Storage: ${formatBytes(diskStats.diskUsedBytes)} of ${formatBytes(diskStats.diskTotalBytes)} used (${formatBytes(diskStats.diskFreeBytes)} available)`}
+            className="p-3 border-t text-left text-xs space-y-1.5 w-full hover:opacity-100 opacity-85 transition cursor-pointer"
+            style={{ borderColor: 'var(--line-color)' }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-medium truncate">
+                <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                {!collapsed && <span>Storage</span>}
+              </span>
+              {!collapsed && (
+                <span className="font-mono text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                  {pct}%
+                </span>
+              )}
+            </div>
+            {!collapsed && (
+              <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                {formatBytes(diskStats.diskUsedBytes)} of {formatBytes(diskStats.diskTotalBytes)} used
+              </div>
+            )}
+            <div className="w-full h-1 rounded-full overflow-hidden" style={{ background: 'var(--pill-active)' }}>
+              <div className="h-full transition-all" style={{ width: `${pct}%`, background: 'var(--accent)' }} />
+            </div>
+          </button>
+        )
+      })()}
     </aside>
   )
 }
