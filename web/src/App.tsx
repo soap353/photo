@@ -351,18 +351,41 @@ function LumaApp() {
     setUploadPct(1)
     try {
       const configured = settings?.uploadConcurrency ?? 3
-      const batchSize = configured === 0 ? arr.length : Math.max(1, configured)
+      const concurrency = Math.min(arr.length, configured === 0 ? 6 : Math.min(8, Math.max(1, configured)))
+      const totalBytes = arr.reduce((sum, f) => sum + Math.max(1, f.size), 0)
+      const loadedPerFile = new Array<number>(arr.length).fill(0)
+      let nextIdx = 0
       let added = 0
       let dupes = 0
-      for (let i = 0; i < arr.length; i += batchSize) {
-        const chunk = arr.slice(i, i + batchSize)
-        const res = await api.uploadFiles(chunk, albumId, (pct) => {
-          const overall = Math.round(((i + (pct / 100) * chunk.length) / arr.length) * 100)
-          setUploadPct(Math.max(1, overall))
-        })
-        added += res.uploaded.filter((u) => !u.duplicate).length
-        dupes += res.uploaded.filter((u) => u.duplicate).length
+      let firstErr: unknown = null
+
+      const updateProgress = () => {
+        const loaded = loadedPerFile.reduce((a, b) => a + b, 0)
+        setUploadPct(Math.min(99, Math.max(1, Math.round((loaded / totalBytes) * 100))))
       }
+
+      const worker = async () => {
+        while (nextIdx < arr.length) {
+          const idx = nextIdx++
+          const file = arr[idx]
+          try {
+            const res = await api.uploadFiles([file], albumId, (pct) => {
+              loadedPerFile[idx] = (pct / 100) * Math.max(1, file.size)
+              updateProgress()
+            })
+            loadedPerFile[idx] = Math.max(1, file.size)
+            updateProgress()
+            added += res.uploaded.filter((u) => !u.duplicate).length
+            dupes += res.uploaded.filter((u) => u.duplicate).length
+          } catch (err) {
+            if (!firstErr) firstErr = err
+          }
+        }
+      }
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()))
+      if (firstErr && added === 0 && dupes === 0) throw firstErr
+      setUploadPct(100)
       const msg =
         dupes > 0
           ? `Uploaded ${added} new file(s) (${dupes} duplicate skipped)`

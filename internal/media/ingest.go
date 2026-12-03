@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rwcarlsen/goexif/exif"
@@ -22,6 +23,13 @@ import (
 	"github.com/soap353/photo/internal/auth"
 	"github.com/soap353/photo/internal/db"
 )
+
+var uploadCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1024*1024) // 1 MB buffer for fast streaming uploads
+		return &b
+	},
+}
 
 type IngestResult struct {
 	ID        string `json:"id"`
@@ -54,7 +62,12 @@ func (in *Ingestor) MirrorDir() string {
 // stores in the configured primary folder (<MM/DD/YYYY> or <YYYY/MM>), and mirrors to RAID-1 drive if enabled.
 func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...time.Time) (*IngestResult, error) {
 	origName = sanitizeFilename(origName)
-	tmpFile, err := os.CreateTemp(filepath.Join(in.dataDir, "tmp"), "up-*")
+	primaryRoot := in.PrimaryStorageDir()
+	tmpDir := filepath.Join(primaryRoot, ".tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		tmpDir = filepath.Join(in.dataDir, "tmp")
+	}
+	tmpFile, err := os.CreateTemp(tmpDir, "up-*")
 	if err != nil {
 		return nil, fmt.Errorf("create temp: %w", err)
 	}
@@ -67,7 +80,9 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...ti
 	}()
 
 	hasher := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmpFile, hasher), r)
+	bufPtr := uploadCopyBufPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(io.MultiWriter(tmpFile, hasher), r, *bufPtr)
+	uploadCopyBufPool.Put(bufPtr)
 	if closeErr := tmpFile.Close(); closeErr != nil && err == nil {
 		err = closeErr
 	}
@@ -139,7 +154,6 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...ti
 		relDir = filepath.Join(takenAt.Format("01"), takenAt.Format("02"), takenAt.Format("2006"))
 	}
 
-	primaryRoot := in.PrimaryStorageDir()
 	destDir := filepath.Join(primaryRoot, relDir)
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir library: %w", err)
@@ -153,15 +167,18 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...ti
 		_ = os.Chtimes(destPath, origMod, origMod)
 	}
 
-	// Optional RAID-1 Mirroring: copy to secondary drive in real time if mounted; non-fatal if disconnected.
+	// Optional RAID-1 Mirroring: copy to secondary drive asynchronously so uploads return immediately.
 	if mDir := in.MirrorDir(); mDir != "" {
-		if info, err := os.Stat(mDir); err == nil && info.IsDir() {
-			mirrorDest := filepath.Join(mDir, relDir, filepath.Base(destPath))
-			_ = os.MkdirAll(filepath.Dir(mirrorDest), 0o755)
-			if copyFile(destPath, mirrorDest) == nil && !origMod.IsZero() {
-				_ = os.Chtimes(mirrorDest, origMod, origMod)
+		mirrorDest := filepath.Join(mDir, relDir, filepath.Base(destPath))
+		modTime := origMod
+		go func() {
+			if info, err := os.Stat(mDir); err == nil && info.IsDir() {
+				_ = os.MkdirAll(filepath.Dir(mirrorDest), 0o755)
+				if copyFile(destPath, mirrorDest) == nil && !modTime.IsZero() {
+					_ = os.Chtimes(mirrorDest, modTime, modTime)
+				}
 			}
-		}
+		}()
 	}
 
 	id := auth.RandomToken(12)
@@ -201,6 +218,12 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...ti
 }
 
 func (in *Ingestor) pairLivePhoto(id, kind, origName string) {
+	ext := strings.ToLower(filepath.Ext(origName))
+	switch ext {
+	case ".mov", ".mp4", ".m4v", ".jpg", ".jpeg", ".heic", ".heif":
+	default:
+		return
+	}
 	base := strings.ToLower(strings.TrimSuffix(origName, filepath.Ext(origName)))
 	if base == "" {
 		return
