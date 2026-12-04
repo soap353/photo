@@ -441,6 +441,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	albumID := strings.TrimSpace(r.URL.Query().Get("album_id"))
+	albumLocked := albumID != "" && s.isAlbumLocked(albumID)
+	if albumLocked && len(s.getVaultKey(albumID)) != 32 {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
 	results := []*media.IngestResult{}
 
 	var pendingLastMod time.Time
@@ -459,7 +464,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			part.Close()
 			continue
 		}
-		res, err := s.ingestor.SaveUpload(part, part.FileName(), pendingLastMod)
+		res, err := s.ingestor.SaveUploadWithOptions(part, part.FileName(), media.IngestOptions{
+			ClientLastMod: pendingLastMod,
+			SkipMirror:    albumLocked,
+			SkipThumb:     albumLocked,
+		})
 		pendingLastMod = time.Time{}
 		part.Close()
 		if err != nil {
@@ -468,7 +477,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		if albumID != "" {
 			_, _ = s.db.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, albumID, res.ID)
-			if s.isAlbumLocked(albumID) {
+			if albumLocked {
 				s.lockAssetInAlbum(albumID, res.ID)
 			}
 		}

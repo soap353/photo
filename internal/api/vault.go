@@ -97,6 +97,35 @@ func (s *Server) encryptLockedThumbIfNeeded(assetID string) {
 	}
 }
 
+// removeFileWithRetry deletes a plaintext file, retrying briefly on Windows in case a worker/AV handle just closed.
+func removeFileWithRetry(path string) {
+	if path == "" {
+		return
+	}
+	for i := 0; i < 8; i++ {
+		err := os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (s *Server) removePlaintextIfUnreferenced(path string, isThumb bool) {
+	if path == "" || media.IsVaultFile(path) {
+		return
+	}
+	var cnt int
+	col := "storage_path"
+	if isThumb {
+		col = "thumb_path"
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE `+col+` = ? AND deleted_at IS NULL`, path).Scan(&cnt); err == nil && cnt > 0 {
+		return
+	}
+	removeFileWithRetry(path)
+}
+
 // lockAssetInAlbum encrypts a managed asset's file, thumbnails (both md & sm), and companion live video
 // into .vault/<albumID>/ using LUMAV2 (Argon2id + AES-256-GCM-AAD) and deletes all plaintext copies.
 func (s *Server) lockAssetInAlbum(albumID, assetID string) {
@@ -147,10 +176,10 @@ func (s *Server) lockAssetInAlbum(albumID, assetID string) {
 			// Remove plaintext mirror copy if RAID-1 mirroring is configured
 			if mDir := s.ingestor.MirrorDir(); mDir != "" {
 				if rel, err := filepath.Rel(s.ingestor.PrimaryStorageDir(), storagePath); err == nil && !strings.HasPrefix(rel, "..") {
-					_ = os.Remove(filepath.Join(mDir, rel))
+					removeFileWithRetry(filepath.Join(mDir, rel))
 				}
 			}
-			_ = os.Remove(storagePath)
+			s.removePlaintextIfUnreferenced(storagePath, false)
 		}
 	}
 
@@ -160,12 +189,12 @@ func (s *Server) lockAssetInAlbum(albumID, assetID string) {
 		smVault := filepath.Join(vaultDir, assetID+"_sm.lumaenc")
 		if _, err := os.Stat(smPlain); err == nil {
 			if media.EncryptFileToVault(smPlain, smVault, key) == nil {
-				_ = os.Remove(smPlain)
+				s.removePlaintextIfUnreferenced(smPlain, true)
 			}
 		}
 		if media.EncryptFileToVault(thumbPath, mdVault, key) == nil {
 			_, _ = s.db.Exec(`UPDATE assets SET thumb_path = ? WHERE id = ?`, mdVault, assetID)
-			_ = os.Remove(thumbPath)
+			s.removePlaintextIfUnreferenced(thumbPath, true)
 		}
 	}
 
@@ -240,6 +269,126 @@ func (s *Server) lockAllAssetsInAlbum(albumID string) {
 	for _, aid := range assetIDs {
 		s.lockAssetInAlbum(albumID, aid)
 	}
+	s.SweepOrphanedVaultPlaintext()
+}
+
+// SweepOrphanedVaultPlaintext retroactively finds and removes any leftover plaintext files in library/,
+// mirrorDir, or thumbs/ that correspond to assets already encrypted inside .vault/.
+func (s *Server) SweepOrphanedVaultPlaintext() int {
+	primaryRoot := s.ingestor.PrimaryStorageDir()
+	mirrorRoot := s.ingestor.MirrorDir()
+
+	// Build a set of all active plaintext storage_paths and thumb_paths still in use by non-vault assets
+	activePaths := map[string]bool{}
+	activeThumbs := map[string]bool{}
+	if rows, err := s.db.Query(`SELECT storage_path, thumb_path FROM assets WHERE deleted_at IS NULL AND storage_path NOT LIKE '%.lumaenc'`); err == nil {
+		for rows.Next() {
+			var sp, tp string
+			if rows.Scan(&sp, &tp) == nil {
+				if sp != "" {
+					activePaths[filepath.Clean(sp)] = true
+				}
+				if tp != "" {
+					activeThumbs[filepath.Clean(tp)] = true
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	// Collect all vaulted assets' expected date folders, filenames, and sha256s
+	type vaultRec struct {
+		origName string
+		sha      string
+		takenAt  time.Time
+		created  time.Time
+	}
+	var vaulted []vaultRec
+	if rows, err := s.db.Query(`SELECT orig_name, sha256, taken_at, created_at FROM assets WHERE storage_path LIKE '%.lumaenc'`); err == nil {
+		for rows.Next() {
+			var vr vaultRec
+			if rows.Scan(&vr.origName, &vr.sha, &vr.takenAt, &vr.created) == nil {
+				vaulted = append(vaulted, vr)
+			}
+		}
+		rows.Close()
+	}
+	if len(vaulted) == 0 {
+		return 0
+	}
+
+	vaultedNames := map[string]bool{}
+	removed := 0
+	for _, vr := range vaulted {
+		vaultedNames[strings.ToLower(vr.origName)] = true
+		// Check expected date directories (both MM/DD/YYYY and YYYY/MM) in primary & mirror
+		for _, dt := range []time.Time{vr.takenAt, vr.created} {
+			if dt.IsZero() {
+				continue
+			}
+			rels := []string{
+				filepath.Join(dt.Format("01"), dt.Format("02"), dt.Format("2006"), vr.origName),
+				filepath.Join(dt.Format("2006"), dt.Format("01"), vr.origName),
+			}
+			for _, rel := range rels {
+				for _, root := range []string{primaryRoot, mirrorRoot} {
+					if root == "" {
+						continue
+					}
+					cand := filepath.Clean(filepath.Join(root, rel))
+					if activePaths[cand] {
+						continue
+					}
+					if _, err := os.Stat(cand); err == nil {
+						removeFileWithRetry(cand)
+						removed++
+					}
+				}
+			}
+		}
+		// Remove orphaned plaintext thumbnails for vaulted assets if no non-vault asset shares that sha256
+		if s.thumbs != nil && vr.sha != "" {
+			cleanSha := strings.Split(vr.sha, ":")[0]
+			mdPlain := filepath.Clean(filepath.Join(s.thumbs.ThumbDir(), cleanSha+".jpg"))
+			smPlain := filepath.Clean(filepath.Join(s.thumbs.ThumbDir(), cleanSha+"_sm.jpg"))
+			if !activeThumbs[mdPlain] {
+				if _, err := os.Stat(mdPlain); err == nil {
+					removeFileWithRetry(mdPlain)
+					removed++
+				}
+			}
+			if !activeThumbs[smPlain] {
+				if _, err := os.Stat(smPlain); err == nil {
+					removeFileWithRetry(smPlain)
+					removed++
+				}
+			}
+		}
+	}
+
+	// Fallback walk of library/ (skipping .vault, .tmp, .tracks) for any unreferenced file matching a vaulted origName
+	_ = filepath.WalkDir(primaryRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".vault" || name == ".tmp" || name == ".tracks" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		clean := filepath.Clean(path)
+		if activePaths[clean] {
+			return nil
+		}
+		if vaultedNames[strings.ToLower(d.Name())] {
+			removeFileWithRetry(clean)
+			removed++
+		}
+		return nil
+	})
+	return removed
 }
 
 // unlockAssetIfNoLockedAlbums decrypts an asset back to the library directory if it is no longer in any locked album.

@@ -76,6 +76,10 @@ func main() {
 	scanner.StartPeriodic(15 * time.Minute)
 
 	srv := api.NewServer(conn, authMgr, ingestor, thumbs, scanner, activePort, web.FS(), buildCommit)
+	// Retroactively clean up any orphaned plaintext copies in library/ or thumbs/ for vaulted assets
+	if n := srv.SweepOrphanedVaultPlaintext(); n > 0 {
+		log.Printf("Cleaned up %d orphaned plaintext file(s) from library/thumbs for encrypted vault assets", n)
+	}
 
 	addr := fmt.Sprintf("%s:%d", *host, activePort)
 	if *host == "0.0.0.0" {

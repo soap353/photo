@@ -58,9 +58,23 @@ func (in *Ingestor) MirrorDir() string {
 	return strings.TrimSpace(db.GetSetting(in.db, "mirror_dir", ""))
 }
 
+type IngestOptions struct {
+	ClientLastMod time.Time
+	SkipMirror    bool
+	SkipThumb     bool
+}
+
 // SaveUpload streams r to a temp file, hashes SHA-256 for optional deduplication, extracts full metadata,
 // stores in the configured primary folder (<MM/DD/YYYY> or <YYYY/MM>), and mirrors to RAID-1 drive if enabled.
 func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...time.Time) (*IngestResult, error) {
+	var opts IngestOptions
+	if len(clientLastMod) > 0 {
+		opts.ClientLastMod = clientLastMod[0]
+	}
+	return in.SaveUploadWithOptions(r, origName, opts)
+}
+
+func (in *Ingestor) SaveUploadWithOptions(r io.Reader, origName string, opts IngestOptions) (*IngestResult, error) {
 	origName = sanitizeFilename(origName)
 	primaryRoot := in.PrimaryStorageDir()
 	tmpDir := filepath.Join(primaryRoot, ".tmp")
@@ -110,8 +124,8 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...ti
 
 	takenAt := time.Now().UTC()
 	var origMod time.Time
-	if len(clientLastMod) > 0 && !clientLastMod[0].IsZero() {
-		origMod = clientLastMod[0].UTC()
+	if !opts.ClientLastMod.IsZero() {
+		origMod = opts.ClientLastMod.UTC()
 		takenAt = origMod
 	}
 	var cameraModel string
@@ -167,18 +181,20 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...ti
 		_ = os.Chtimes(destPath, origMod, origMod)
 	}
 
-	// Optional RAID-1 Mirroring: copy to secondary drive asynchronously so uploads return immediately.
-	if mDir := in.MirrorDir(); mDir != "" {
-		mirrorDest := filepath.Join(mDir, relDir, filepath.Base(destPath))
-		modTime := origMod
-		go func() {
-			if info, err := os.Stat(mDir); err == nil && info.IsDir() {
-				_ = os.MkdirAll(filepath.Dir(mirrorDest), 0o755)
-				if copyFile(destPath, mirrorDest) == nil && !modTime.IsZero() {
-					_ = os.Chtimes(mirrorDest, modTime, modTime)
+	// Optional RAID-1 Mirroring: copy to secondary drive asynchronously (skipped for locked vault uploads).
+	if !opts.SkipMirror {
+		if mDir := in.MirrorDir(); mDir != "" {
+			mirrorDest := filepath.Join(mDir, relDir, filepath.Base(destPath))
+			modTime := origMod
+			go func() {
+				if info, err := os.Stat(mDir); err == nil && info.IsDir() {
+					_ = os.MkdirAll(filepath.Dir(mirrorDest), 0o755)
+					if copyFile(destPath, mirrorDest) == nil && !modTime.IsZero() {
+						_ = os.Chtimes(mirrorDest, modTime, modTime)
+					}
 				}
-			}
-		}()
+			}()
+		}
 	}
 
 	id := auth.RandomToken(12)
@@ -204,7 +220,7 @@ func (in *Ingestor) SaveUpload(r io.Reader, origName string, clientLastMod ...ti
 	// Live / Motion Photo pairing (same base filename, photo + short .MOV/.MP4 clip)
 	in.pairLivePhoto(id, kind, origName)
 
-	if kind == "image" || kind == "video" {
+	if !opts.SkipThumb && (kind == "image" || kind == "video") {
 		in.thumbs.Enqueue(ThumbJob{
 			AssetID:     id,
 			SHA256:      sum,
@@ -267,7 +283,7 @@ func (in *Ingestor) SyncMirror() MirrorSyncResult {
 	primaryRoot := in.PrimaryStorageDir()
 	defaultRoot := filepath.Join(in.dataDir, "library")
 
-	rows, err := in.db.Query(`SELECT storage_path, taken_at, orig_name FROM assets WHERE external_folder_id IS NULL AND deleted_at IS NULL`)
+	rows, err := in.db.Query(`SELECT storage_path, taken_at, orig_name FROM assets WHERE external_folder_id IS NULL AND deleted_at IS NULL AND storage_path NOT LIKE '%.lumaenc'`)
 	if err != nil {
 		return res
 	}
