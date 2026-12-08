@@ -28,6 +28,7 @@ func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("GET /api/assets/{id}/stream", s.requireAuth(s.handleStreamVideo))
 	mux.HandleFunc("GET /api/assets/{id}/track/{idx}", s.requireAuth(s.handleServeVideoTrack))
+	mux.HandleFunc("GET /api/assets/{id}/zip-list", s.requireAuth(s.handleZipList))
 	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
 	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
 	mux.HandleFunc("POST /api/assets/reorder", s.requireAuth(s.handleReorderAssets))
@@ -1215,8 +1216,8 @@ func (s *Server) applyCustomReorder(albumID string, req reorderReq) error {
 	if albumID != "" {
 		_, _ = s.db.Exec(`
 			UPDATE album_assets
-			SET custom_order = COALESCE((SELECT (batch_ts * 10000.0) - batch_seq FROM assets WHERE assets.id = album_assets.asset_id), 0)
-			WHERE album_id = ? AND custom_order = 0`, albumID)
+			SET custom_order = COALESCE((SELECT custom_order FROM assets WHERE assets.id = album_assets.asset_id), 0)
+			WHERE album_id = ? AND (custom_order = 0 OR ABS(custom_order) > 1e14)`, albumID)
 	}
 	getOrder := func(assetID string) (float64, bool) {
 		if assetID == "" {
@@ -1274,7 +1275,7 @@ func (s *Server) applyCustomReorder(albumID string, req reorderReq) error {
 
 	bVal, hasB := getOrder(req.BeforeID)
 	aVal, hasA := getOrder(req.AfterID)
-	if hasB && hasA && math.Abs(bVal-aVal) < 1e-6 {
+	if (hasB && hasA && math.Abs(bVal-aVal) < 1e-3) || (hasB && math.Abs(bVal) > 1e13) || (hasA && math.Abs(aVal) > 1e13) {
 		rebalance()
 		bVal, hasB = getOrder(req.BeforeID)
 		aVal, hasA = getOrder(req.AfterID)
@@ -1309,4 +1310,88 @@ func (s *Server) applyCustomReorder(albumID string, req reorderReq) error {
 	}
 	_, err := s.db.Exec(`UPDATE assets SET custom_order = ? WHERE id = ?`, newOrder, req.AssetID)
 	return err
+}
+
+// handleZipList lists entries inside a ZIP file (including PQ-encrypted .lumaenc ZIPs) without extracting.
+func (s *Server) handleZipList(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canAccessAsset(r, id) {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	var storagePath string
+	if err := s.db.QueryRow(`SELECT storage_path FROM assets WHERE id = ? AND deleted_at IS NULL`, id).Scan(&storagePath); err != nil {
+		writeErr(w, http.StatusNotFound, "file not found")
+		return
+	}
+
+	var ra io.ReaderAt
+	var size int64
+	if media.IsVaultFile(storagePath) {
+		key, _ := s.resolveAssetKey(id)
+		if !key.Valid() {
+			writeErr(w, http.StatusForbidden, "album_locked")
+			return
+		}
+		vr, sz, err := media.OpenVaultReaderPQ(storagePath, key)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "vault file missing")
+			return
+		}
+		defer vr.Close()
+		ra = &vaultReaderAt{vr: vr}
+		size = sz
+	} else {
+		f, err := os.Open(storagePath)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "file missing")
+			return
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "stat failed")
+			return
+		}
+		ra = f
+		size = info.Size()
+	}
+
+	zr, err := zip.NewReader(ra, size)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "not a valid zip archive")
+		return
+	}
+	type zipEntry struct {
+		Name             string `json:"name"`
+		Size             uint64 `json:"size"`
+		CompressedSize   uint64 `json:"compressedSize"`
+		IsDir            bool   `json:"isDir"`
+		Modified         string `json:"modified"`
+	}
+	entries := make([]zipEntry, 0, len(zr.File))
+	for i, f := range zr.File {
+		if i >= 1000 {
+			break
+		}
+		entries = append(entries, zipEntry{
+			Name:           f.Name,
+			Size:           f.UncompressedSize64,
+			CompressedSize: f.CompressedSize64,
+			IsDir:          f.FileInfo().IsDir(),
+			Modified:       f.Modified.UTC().Format(time.RFC3339),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "total": len(zr.File)})
+}
+
+type vaultReaderAt struct {
+	vr *media.VaultReader
+}
+
+func (v *vaultReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if _, err := v.vr.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return io.ReadFull(v.vr, p)
 }

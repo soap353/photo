@@ -104,7 +104,6 @@ export function Sidebar({
     color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
   })
 
-  const lockedAlbums = albums.filter((a) => a.isLocked)
   const showLabels = mobileOpen || !collapsed
   const navAndClose = (section: NavSection, sub?: 'storage' | 'trash' | 'cleanup') => {
     onNavigate(section, sub)
@@ -248,23 +247,6 @@ export function Sidebar({
         >
           <Trash2 className="w-4 h-4 shrink-0" />
           {showLabels && <span>Trash</span>}
-        </button>
-
-        <button
-          onClick={() => {
-            if (lockedAlbums.length === 1) {
-              onSelectAlbum(lockedAlbums[0].id)
-              onCloseMobile?.()
-            } else {
-              navAndClose('albums')
-            }
-          }}
-          className={itemCls(active === 'locked')}
-          style={itemStyle(active === 'locked')}
-          title="Locked Vault"
-        >
-          <Lock className="w-4 h-4 shrink-0" />
-          {showLabels && <span>Locked Vault</span>}
         </button>
 
         <div className="pt-2 mt-2 border-t" style={{ borderColor: 'var(--line-color)' }}>

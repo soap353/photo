@@ -106,6 +106,7 @@ export function Lightbox({
   const activeVideoBoxRef = useRef<HTMLDivElement | null>(null)
   const wheelRawZoomRef = useRef(1)
   const wheelSnapTimer = useRef<number | null>(null)
+  const wheelSyncTimer = useRef<number | null>(null)
   const springingRef = useRef(false)
   const springClearTimer = useRef<number | null>(null)
   const [swipeDx, setSwipeDx] = useState(0)
@@ -312,17 +313,24 @@ export function Lightbox({
       }, 290)
     }
     const tr = z !== 1 ? `translate(${x}px, ${y}px) scale(${z})` : 'none'
+    const trVideo = z !== 1 ? `translate3d(${x}px, ${y}px, 0) scale(${z})` : 'none'
     const trans =
       animate === 'spring'
         ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
         : animate
           ? 'transform 140ms ease-out'
           : 'none'
-    for (const el of [activeImgRef.current, activeThumbRef.current, activeVideoBoxRef.current]) {
+    for (const el of [activeImgRef.current, activeThumbRef.current]) {
       if (el) {
         el.style.transition = trans
         el.style.transform = tr
       }
+    }
+    const vb = activeVideoBoxRef.current
+    if (vb) {
+      vb.style.transition = trans
+      vb.style.transform = trVideo
+      vb.style.willChange = z !== 1 ? 'transform' : ''
     }
   }
 
@@ -645,12 +653,34 @@ export function Lightbox({
     return () => window.clearTimeout(t)
   }, [slideshow, slideshowPaused, slideshowSec, slideshowShuffle, index, assets.length, asset?.kind])
 
+  // Lock background gallery scroll while Lightbox is open + prevent wheel scroll leakage
+  useEffect(() => {
+    const prevBodyOverflow = document.body.style.overflow
+    const prevHtmlOverflow = document.documentElement.style.overflow
+    const prevOverscroll = document.documentElement.style.overscrollBehavior
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    document.documentElement.style.overscrollBehavior = 'none'
+    const stage = stageRef.current
+    const blockWheel = (e: WheelEvent) => {
+      e.preventDefault()
+    }
+    stage?.addEventListener('wheel', blockWheel, { passive: false })
+    return () => {
+      document.body.style.overflow = prevBodyOverflow
+      document.documentElement.style.overflow = prevHtmlOverflow
+      document.documentElement.style.overscrollBehavior = prevOverscroll
+      stage?.removeEventListener('wheel', blockWheel)
+    }
+  }, [])
+
   useEffect(() => {
     return () => {
       stopPanCoast()
       if (animTimer.current !== null) window.clearTimeout(animTimer.current)
       if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
       if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current)
+      if (wheelSyncTimer.current !== null) window.clearTimeout(wheelSyncTimer.current)
       if (springClearTimer.current !== null) window.clearTimeout(springClearTimer.current)
       if (videoStallTimer.current !== null) window.clearTimeout(videoStallTimer.current)
       clearVideoPrebuffers()
@@ -726,11 +756,20 @@ export function Lightbox({
       }, 160)
     } else if (next <= 1.01) {
       wheelRawZoomRef.current = 1
-      applyImgTransform(1, 0, 0, true)
-      syncZoomPanState()
+      applyImgTransform(1, 0, 0, asset.kind !== 'video')
+      if (wheelSyncTimer.current !== null) window.clearTimeout(wheelSyncTimer.current)
+      wheelSyncTimer.current = window.setTimeout(() => {
+        wheelSyncTimer.current = null
+        syncZoomPanState()
+      }, 110)
     } else {
-      applyImgTransform(next, scaledPanX, scaledPanY, true)
-      syncZoomPanState()
+      // Direct-DOM GPU zoom on videos (no CSS transition lag or per-tick React re-render)
+      applyImgTransform(next, scaledPanX, scaledPanY, asset.kind !== 'video')
+      if (wheelSyncTimer.current !== null) window.clearTimeout(wheelSyncTimer.current)
+      wheelSyncTimer.current = window.setTimeout(() => {
+        wheelSyncTimer.current = null
+        syncZoomPanState()
+      }, 110)
     }
   }
 
@@ -753,7 +792,12 @@ export function Lightbox({
       dragOrigin.current = { x: e.clientX, y: e.clientY, panX: panRef.current.x, panY: panRef.current.y }
       return
     }
-    if ((e.target as HTMLElement).tagName === 'VIDEO') return
+    const targetEl = e.target as HTMLElement
+    if (targetEl.tagName === 'VIDEO') {
+      // Keep native video controls bar (bottom 56px) interactive, but allow swiping anywhere else on the video!
+      const vRect = targetEl.getBoundingClientRect()
+      if (e.clientY >= vRect.bottom - 56) return
+    }
     swipeOrigin.current = { x: e.clientX, y: e.clientY, axis: null, active: true }
   }
 
@@ -1448,6 +1492,8 @@ export function Lightbox({
                           controls
                           autoPlay
                           playsInline
+                          onLoadedData={() => setVideoReady(true)}
+                          onCanPlay={() => setVideoReady(true)}
                           onLoadedMetadata={(e) => {
                             if (resumeTimeRef.current > 0.5) {
                               try {

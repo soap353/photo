@@ -222,7 +222,7 @@ func (in *Ingestor) SaveUploadWithOptions(r io.Reader, origName string, opts Ing
 		batchTs = time.Now().UTC().UnixMilli()
 	}
 
-	customOrder := float64(batchTs)*10000.0 - float64(opts.BatchSeq)
+	customOrder := float64(batchTs-1700000000000)*100.0 - float64(opts.BatchSeq)
 	_, err = in.db.Exec(`
 		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, width, height, duration_sec, taken_at, camera_model, exif_json, batch_ts, batch_seq, custom_order)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

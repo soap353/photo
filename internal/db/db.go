@@ -140,8 +140,8 @@ func migrate(conn *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_assets_custom ON assets(custom_order DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_album_assets_custom ON album_assets(album_id, custom_order DESC)`,
 		`UPDATE assets SET batch_ts = CAST(strftime('%s', created_at) AS INTEGER) * 1000, batch_seq = rowid WHERE batch_ts = 0`,
-		`UPDATE assets SET custom_order = (batch_ts * 10000.0) - batch_seq WHERE custom_order = 0`,
-		`UPDATE album_assets SET custom_order = COALESCE((SELECT (batch_ts * 10000.0) - batch_seq FROM assets WHERE assets.id = album_assets.asset_id), 0) WHERE custom_order = 0`,
+		`UPDATE assets SET custom_order = ((batch_ts - 1700000000000) * 100.0) - batch_seq WHERE custom_order = 0 OR ABS(custom_order) > 1e14`,
+		`UPDATE album_assets SET custom_order = COALESCE((SELECT custom_order FROM assets WHERE assets.id = album_assets.asset_id), 0) WHERE custom_order = 0 OR ABS(custom_order) > 1e14`,
 	}
 	for _, stmt := range alters {
 		_, _ = conn.Exec(stmt)

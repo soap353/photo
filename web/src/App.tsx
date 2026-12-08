@@ -308,7 +308,7 @@ function LumaApp() {
       if (typeof cfg.eacLayout === 'number' && cfg.eacLayout >= 0 && cfg.eacLayout <= 3) {
         localStorage.setItem('luma_eac_layout', String(cfg.eacLayout))
       }
-      if (cfg.defaultSort && ['taken_desc', 'taken_asc', 'added_desc', 'added_asc', 'name_asc', 'name_desc', 'size_desc', 'size_asc'].includes(cfg.defaultSort) && !localStorage.getItem('luma-filter:main')) {
+      if (cfg.defaultSort && ['taken_desc', 'taken_asc', 'added_desc', 'added_asc', 'custom_desc', 'custom_asc', 'name_asc', 'name_desc', 'size_desc', 'size_asc'].includes(cfg.defaultSort) && !localStorage.getItem('luma-filter:main')) {
         setSortBy(cfg.defaultSort as SortOption)
       }
     }

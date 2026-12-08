@@ -44,6 +44,8 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
   const ghostRef = useRef<HTMLDivElement | null>(null)
   const assetsRef = useRef(assets)
   assetsRef.current = assets
+  const enabledRef = useRef(enabled)
+  enabledRef.current = enabled
   const onCommitRef = useRef(onCommitReorder)
   onCommitRef.current = onCommitReorder
 
@@ -384,7 +386,7 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
   }, [])
 
   function handleTilePointerDown(e: React.PointerEvent<HTMLElement>, asset: Asset, index: number) {
-    if (!enabled || e.button !== 0 || !e.isPrimary) return
+    if (!enabledRef.current || e.button !== 0 || !e.isPrimary) return
     const el = e.currentTarget
     const startX = e.clientX
     const startY = e.clientY

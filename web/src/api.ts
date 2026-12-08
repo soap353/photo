@@ -284,6 +284,10 @@ export const api = {
     req<{ ok: boolean }>('/api/assets/reorder', { method: 'POST', body: JSON.stringify(body) }),
   reorderAlbumAssets: (albumId: string, body: { assetId: string; beforeId?: string; afterId?: string; dir: 'asc' | 'desc' }) =>
     req<{ ok: boolean }>(`/api/albums/${albumId}/reorder`, { method: 'POST', body: JSON.stringify(body) }),
+  listZipEntries: (id: string) =>
+    req<{ entries: { name: string; size: number; compressedSize: number; isDir: boolean; modified: string }[]; total: number }>(
+      `/api/assets/${id}/zip-list`
+    ),
 
   listTags: () => req<{ tags: { name: string; count: number }[] }>('/api/tags'),
 
@@ -318,39 +322,50 @@ export function formatDuration(sec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
-// Fires only after the browser's video compositor has painted a decoded frame, preventing grey flashes.
+// Fires as soon as a video has a decoded frame ready (handling cached, paused, and tab-switched videos safely).
 export function onFirstVideoFrame(video: HTMLVideoElement, onReady: () => void): () => void {
-  let cancelled = false
+  let done = false
   let rafId = 0
   let rvfcId = 0
-  const fire = () => {
-    if (cancelled) return
-    rafId = requestAnimationFrame(() => {
-      if (!cancelled) onReady()
-    })
-  }
   const ext = video as HTMLVideoElement & {
     requestVideoFrameCallback?: (cb: () => void) => number
     cancelVideoFrameCallback?: (id: number) => void
   }
+  const cleanup = () => {
+    cancelAnimationFrame(rafId)
+    if (rvfcId) ext.cancelVideoFrameCallback?.(rvfcId)
+    video.removeEventListener('loadeddata', fire)
+    video.removeEventListener('canplay', fire)
+    video.removeEventListener('playing', fire)
+    video.removeEventListener('timeupdate', fire)
+    document.removeEventListener('visibilitychange', onVis)
+  }
+  const fire = () => {
+    if (done) return
+    done = true
+    cleanup()
+    rafId = requestAnimationFrame(() => onReady())
+  }
+  const onVis = () => {
+    if (!document.hidden && video.readyState >= 2) fire()
+  }
+  if (video.readyState >= 2) {
+    fire()
+    return () => {
+      done = true
+      cleanup()
+    }
+  }
   if (typeof ext.requestVideoFrameCallback === 'function') {
     rvfcId = ext.requestVideoFrameCallback(fire)
-    return () => {
-      cancelled = true
-      cancelAnimationFrame(rafId)
-      ext.cancelVideoFrameCallback?.(rvfcId)
-    }
   }
-  const onTime = () => {
-    if (video.currentTime > 0) {
-      video.removeEventListener('timeupdate', onTime)
-      fire()
-    }
-  }
-  video.addEventListener('timeupdate', onTime)
+  video.addEventListener('loadeddata', fire, { once: true })
+  video.addEventListener('canplay', fire, { once: true })
+  video.addEventListener('playing', fire, { once: true })
+  video.addEventListener('timeupdate', fire, { once: true })
+  document.addEventListener('visibilitychange', onVis)
   return () => {
-    cancelled = true
-    cancelAnimationFrame(rafId)
-    video.removeEventListener('timeupdate', onTime)
+    done = true
+    cleanup()
   }
 }
