@@ -33,13 +33,20 @@ type Server struct {
 	buildCommit string
 	onControl   func(action string)
 	vaultMu     sync.RWMutex
-	vaultKeys   map[string][]byte
+	vaultKeys   map[string]*media.VaultKey
+	masterPQ    *media.VaultKey
 }
 
 func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thumbs *media.ThumbPool, scanner *media.ExternalScanner, port int, webFS fs.FS, buildCommit ...string) *Server {
 	commit := "dev"
 	if len(buildCommit) > 0 && buildCommit[0] != "" {
 		commit = buildCommit[0]
+	}
+	var masterPQ *media.VaultKey
+	if ingestor != nil {
+		if mk, err := media.LoadOrCreateMasterPQKey(ingestor.DataDir()); err == nil {
+			masterPQ = mk
+		}
 	}
 	s := &Server{
 		db:          db,
@@ -52,10 +59,11 @@ func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thum
 		limiter:     newRateLimiter(),
 		events:      newEventHub(),
 		buildCommit: commit,
+		masterPQ:    masterPQ,
 	}
 	if thumbs != nil {
 		thumbs.SetOnDone(s.notifyChange)
-		thumbs.SetOnAssetDone(s.encryptLockedThumbIfNeeded)
+		thumbs.SetOnAssetDone(s.onThumbAssetDone)
 	}
 	return s
 }
@@ -456,7 +464,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	batchSeqBase, _ := strconv.Atoi(r.URL.Query().Get("batch_seq"))
 	fileIdx := 0
 	albumLocked := albumID != "" && s.isAlbumLocked(albumID)
-	if albumLocked && len(s.getVaultKey(albumID)) != 32 {
+	if albumLocked && !s.getVaultKey(albumID).Valid() {
 		writeErr(w, http.StatusForbidden, "album_locked")
 		return
 	}
@@ -497,6 +505,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			if albumLocked {
 				s.lockAssetInAlbum(albumID, res.ID)
 			}
+		} else if res.Kind == "file" {
+			// Images/videos are PQ-encrypted right after ThumbPool finishes; non-media files encrypt immediately.
+			s.encryptAssetWithMasterPQ(res.ID)
 		}
 		results = append(results, res)
 	}
@@ -610,18 +621,20 @@ func (s *Server) serveAssetFile(w http.ResponseWriter, r *http.Request, id strin
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(origName, `"`, "")))
 	}
 	if media.IsVaultFile(storagePath) {
-		key := s.findAssetVaultKey(id)
-		if len(key) != 32 {
+		key, isLocked := s.resolveAssetKey(id)
+		if !key.Valid() {
 			writeErr(w, http.StatusForbidden, "album_locked")
 			return
 		}
-		vr, _, err := media.OpenVaultReader(storagePath, key)
+		vr, _, err := media.OpenVaultReaderPQ(storagePath, key)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "vault file missing")
 			return
 		}
 		defer vr.Close()
-		w.Header().Set("Cache-Control", "no-store")
+		if isLocked {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		http.ServeContent(w, r, origName, createdAt, vr)
 		return
 	}
@@ -648,8 +661,8 @@ func (s *Server) serveAssetThumb(w http.ResponseWriter, r *http.Request, id stri
 	}
 	if thumbPath != "" {
 		if media.IsVaultFile(thumbPath) {
-			key := s.findAssetVaultKey(id)
-			if len(key) != 32 {
+			key, isLocked := s.resolveAssetKey(id)
+			if !key.Valid() {
 				writeErr(w, http.StatusForbidden, "album_locked")
 				return
 			}
@@ -660,10 +673,14 @@ func (s *Server) serveAssetThumb(w http.ResponseWriter, r *http.Request, id stri
 					target = sm
 				}
 			}
-			if vr, _, err := media.OpenVaultReader(target, key); err == nil {
+			if vr, _, err := media.OpenVaultReaderPQ(target, key); err == nil {
 				defer vr.Close()
 				w.Header().Set("Content-Type", "image/jpeg")
-				w.Header().Set("Cache-Control", "no-store")
+				if isLocked {
+					w.Header().Set("Cache-Control", "no-store")
+				} else {
+					w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+				}
 				http.ServeContent(w, r, "thumb.jpg", time.Time{}, vr)
 				return
 			}
@@ -781,7 +798,8 @@ func (s *Server) handleCreateAlbum(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "album name required")
 		return
 	}
-	var pwHash, vaultSalt string
+	var pwHash, vaultSalt, pqKeyEnc string
+	id := auth.RandomToken(10)
 	if body.Password != "" {
 		var err error
 		pwHash, err = auth.HashPassword(body.Password)
@@ -790,14 +808,20 @@ func (s *Server) handleCreateAlbum(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		vaultSalt = media.NewVaultSalt()
+		classicKey := media.DeriveVaultKey(id, body.Password, vaultSalt)
+		pqKeyEnc, _, err = media.GenerateEncryptedPQSeed(classicKey)
+		clear(classicKey)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "pq key error")
+			return
+		}
 	}
 	hide := 0
 	if pwHash != "" {
 		hide = 1
 	}
-	id := auth.RandomToken(10)
-	_, err := s.db.Exec(`INSERT INTO albums(id, name, description, password_hash, vault_salt, hide_from_timeline) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, body.Name, strings.TrimSpace(body.Description), pwHash, vaultSalt, hide)
+	_, err := s.db.Exec(`INSERT INTO albums(id, name, description, password_hash, vault_salt, pq_key_enc, hide_from_timeline) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, body.Name, strings.TrimSpace(body.Description), pwHash, vaultSalt, pqKeyEnc, hide)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -838,7 +862,7 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 				}
 				rows.Close()
 			}
-			_, _ = s.db.Exec(`UPDATE albums SET password_hash = '', vault_salt = '', hide_from_timeline = 0 WHERE id = ?`, id)
+			_, _ = s.db.Exec(`UPDATE albums SET password_hash = '', vault_salt = '', pq_key_enc = '', hide_from_timeline = 0 WHERE id = ?`, id)
 			for _, aid := range assetIDs {
 				s.unlockAssetIfNoLockedAlbums(aid, oldKey)
 			}
@@ -850,8 +874,15 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			vaultSalt := media.NewVaultSalt()
-			_, _ = s.db.Exec(`UPDATE albums SET password_hash = ?, vault_salt = ? WHERE id = ?`, h, vaultSalt, id)
-			s.setVaultKey(id, media.DeriveVaultKey(id, *body.Password, vaultSalt))
+			classicKey := media.DeriveVaultKey(id, *body.Password, vaultSalt)
+			pqEnc, dk, err := media.GenerateEncryptedPQSeed(classicKey)
+			if err != nil {
+				clear(classicKey)
+				writeErr(w, http.StatusInternalServerError, "pq key error")
+				return
+			}
+			_, _ = s.db.Exec(`UPDATE albums SET password_hash = ?, vault_salt = ?, pq_key_enc = ? WHERE id = ?`, h, vaultSalt, pqEnc, id)
+			s.setVaultKey(id, &media.VaultKey{Classic: classicKey, DK: dk, EK: dk.EncapsulationKey()})
 			_ = s.auth.UnlockAlbum(w, r, id)
 			s.lockAllAssetsInAlbum(id)
 		}
@@ -910,8 +941,8 @@ func (s *Server) handleUnlockAlbum(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	var pwHash, vaultSalt string
-	err := s.db.QueryRow(`SELECT password_hash, COALESCE(vault_salt, '') FROM albums WHERE id = ?`, id).Scan(&pwHash, &vaultSalt)
+	var pwHash, vaultSalt, pqKeyEnc string
+	err := s.db.QueryRow(`SELECT password_hash, COALESCE(vault_salt, ''), COALESCE(pq_key_enc, '') FROM albums WHERE id = ?`, id).Scan(&pwHash, &vaultSalt, &pqKeyEnc)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, "album not found")
 		return
@@ -921,17 +952,38 @@ func (s *Server) handleUnlockAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pwHash != "" {
-		if vaultSalt == "" {
-			// Seamless auto-upgrade from legacy LUMAV1 (SHA-256) to LUMAV2 (Argon2id + per-chunk AAD)
-			oldKey := media.DeriveVaultKeyLegacy(id, body.Password)
-			vaultSalt = media.NewVaultSalt()
-			newKey := media.DeriveVaultKey(id, body.Password, vaultSalt)
-			_, _ = s.db.Exec(`UPDATE albums SET vault_salt = ? WHERE id = ?`, vaultSalt, id)
-			s.migrateAlbumVaultV1ToV2(id, oldKey, newKey)
-			clear(oldKey)
-			s.setVaultKey(id, newKey)
+		if vaultSalt == "" || pqKeyEnc == "" {
+			// Seamless auto-upgrade from legacy LUMAV1/V2 to Post-Quantum LUMAV3 (ML-KEM-1024 + Argon2id + AES-256-GCM-AAD)
+			var oldClassic []byte
+			if vaultSalt == "" {
+				oldClassic = media.DeriveVaultKeyLegacy(id, body.Password)
+				vaultSalt = media.NewVaultSalt()
+			} else {
+				oldClassic = media.DeriveVaultKey(id, body.Password, vaultSalt)
+			}
+			oldVK := &media.VaultKey{Classic: oldClassic}
+			newClassic := media.DeriveVaultKey(id, body.Password, vaultSalt)
+			pqEnc, dk, err := media.GenerateEncryptedPQSeed(newClassic)
+			if err != nil {
+				oldVK.Zeroize()
+				clear(newClassic)
+				writeErr(w, http.StatusInternalServerError, "pq upgrade error")
+				return
+			}
+			newVK := &media.VaultKey{Classic: newClassic, DK: dk, EK: dk.EncapsulationKey()}
+			_, _ = s.db.Exec(`UPDATE albums SET vault_salt = ?, pq_key_enc = ? WHERE id = ?`, vaultSalt, pqEnc, id)
+			s.migrateAlbumVaultToV3(id, oldVK, newVK)
+			oldVK.Zeroize()
+			s.setVaultKey(id, newVK)
 		} else {
-			s.setVaultKey(id, media.DeriveVaultKey(id, body.Password, vaultSalt))
+			classic := media.DeriveVaultKey(id, body.Password, vaultSalt)
+			dk, err := media.DecryptPQSeed(pqKeyEnc, classic)
+			if err != nil {
+				clear(classic)
+				writeErr(w, http.StatusInternalServerError, "pq unlock error")
+				return
+			}
+			s.setVaultKey(id, &media.VaultKey{Classic: classic, DK: dk, EK: dk.EncapsulationKey()})
 		}
 	}
 	if err := s.auth.UnlockAlbum(w, r, id); err != nil {

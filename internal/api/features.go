@@ -74,12 +74,12 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 	var vaultCloser io.Closer
 	var vaultStdin io.Reader
 	if media.IsVaultFile(storagePath) {
-		key := s.findAssetVaultKey(id)
-		if len(key) != 32 {
+		key, _ := s.resolveAssetKey(id)
+		if !key.Valid() {
 			writeErr(w, http.StatusForbidden, "album_locked")
 			return
 		}
-		vr, _, err := media.OpenVaultReader(storagePath, key)
+		vr, _, err := media.OpenVaultReaderPQ(storagePath, key)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "vault video missing")
 			return
@@ -170,12 +170,12 @@ func (s *Server) handleServeVideoTrack(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if media.IsVaultFile(storagePath) {
-		key := s.findAssetVaultKey(id)
-		if len(key) != 32 {
+		key, _ := s.resolveAssetKey(id)
+		if !key.Valid() {
 			writeErr(w, http.StatusForbidden, "album_locked")
 			return
 		}
-		vr, _, err := media.OpenVaultReader(storagePath, key)
+		vr, _, err := media.OpenVaultReaderPQ(storagePath, key)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "vault video missing")
 			return
@@ -384,11 +384,11 @@ func (s *Server) handleBatchZip(w http.ResponseWriter, r *http.Request) {
 	for _, rec := range files {
 		var rc io.ReadCloser
 		if media.IsVaultFile(rec.path) {
-			key := s.findAssetVaultKey(rec.id)
-			if len(key) != 32 {
+			key, _ := s.resolveAssetKey(rec.id)
+			if !key.Valid() {
 				continue
 			}
-			vr, _, err := media.OpenVaultReader(rec.path, key)
+			vr, _, err := media.OpenVaultReaderPQ(rec.path, key)
 			if err != nil {
 				continue
 			}

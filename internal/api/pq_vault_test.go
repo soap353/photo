@@ -1,0 +1,232 @@
+package api
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/fstest"
+
+	"github.com/soap353/photo/internal/auth"
+	"github.com/soap353/photo/internal/db"
+	"github.com/soap353/photo/internal/media"
+)
+
+func TestPQVaultV3MultiChunkSeekAndTamper(t *testing.T) {
+	dir := t.TempDir()
+	vk, err := media.LoadOrCreateMasterPQKey(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateMasterPQKey: %v", err)
+	}
+	// Reload from disk and verify deterministic key load
+	vk2, err := media.LoadOrCreateMasterPQKey(dir)
+	if err != nil {
+		t.Fatalf("reload master key: %v", err)
+	}
+	if !bytes.Equal(vk.Classic, vk2.Classic) {
+		t.Fatalf("reloaded classic key mismatch")
+	}
+
+	// Create 2.3 MiB random payload (spans 3 x 1 MiB GCM chunks)
+	plain := make([]byte, 2*1024*1024+300*1024)
+	if _, err := rand.Read(plain); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	srcPath := filepath.Join(dir, "sample.bin")
+	if err := os.WriteFile(srcPath, plain, 0o600); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+
+	if err := media.EncryptFileToVaultPQ(srcPath, srcPath, vk); err != nil {
+		t.Fatalf("EncryptFileToVaultPQ: %v", err)
+	}
+	if !media.IsVaultFileV3(srcPath) {
+		t.Fatalf("expected LUMAV3 vault header")
+	}
+	raw, _ := os.ReadFile(srcPath)
+	if !bytes.HasPrefix(raw, []byte("LUMAV3")) {
+		t.Fatalf("expected LUMAV3 magic, got %q", raw[:6])
+	}
+
+	// Verify full read + random Seek across chunk boundaries
+	vr, size, err := media.OpenVaultReaderPQ(srcPath, vk2)
+	if err != nil {
+		t.Fatalf("OpenVaultReaderPQ: %v", err)
+	}
+	defer vr.Close()
+
+	if size != int64(len(plain)) {
+		t.Fatalf("size mismatch: got %d want %d", size, len(plain))
+	}
+	got, err := io.ReadAll(vr)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatalf("decrypted content mismatch")
+	}
+
+	// Seek near chunk 1 -> chunk 2 boundary
+	seekPos := int64(1024*1024 - 128)
+	if _, err := vr.Seek(seekPos, io.SeekStart); err != nil {
+		t.Fatalf("Seek: %v", err)
+	}
+	buf := make([]byte, 512)
+	if _, err := io.ReadFull(vr, buf); err != nil {
+		t.Fatalf("ReadFull after seek: %v", err)
+	}
+	if !bytes.Equal(buf, plain[seekPos:seekPos+512]) {
+		t.Fatalf("seek slice mismatch")
+	}
+
+	// Tamper with ciphertext byte -> must fail GCM auth
+	raw[len(raw)-50] ^= 0xFF
+	tampered := filepath.Join(dir, "tampered.bin")
+	if err := os.WriteFile(tampered, raw, 0o600); err != nil {
+		t.Fatalf("write tampered: %v", err)
+	}
+	tvr, _, err := media.OpenVaultReaderPQ(tampered, vk2)
+	if err != nil {
+		t.Fatalf("OpenVaultReaderPQ tampered: %v", err)
+	}
+	defer tvr.Close()
+	if _, err := io.ReadAll(tvr); err == nil {
+		t.Fatalf("expected GCM auth error on tampered ciphertext")
+	}
+}
+
+func TestRetroactiveLibraryPQMigrationAndServing(t *testing.T) {
+	dir := t.TempDir()
+	conn, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer conn.Close()
+
+	authMgr := auth.New(conn, true)
+	thumbs := media.NewThumbPool(conn, dir, 1)
+	defer thumbs.Close()
+	ing := media.NewIngestor(conn, dir, thumbs)
+	scanner := media.NewExternalScanner(conn, ing)
+	fakeFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}
+	srv := NewServer(conn, authMgr, ing, thumbs, scanner, 8080, fakeFS)
+	h := srv.Handler()
+
+	// Simulate an older plaintext asset + thumbnail already in the library before PQ upgrade
+	assetID := "legacy-pq-asset-1"
+	origPath := filepath.Join(dir, "originals", "2025", "01", "legacy.jpg")
+	thumbPath := filepath.Join(thumbs.ThumbDir(), "deadbeef1234.jpg")
+	if err := os.MkdirAll(filepath.Dir(origPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origBytes := []byte("JPEG-PLAINTEXT-ORIGINAL-BYTES-FOR-PQ-MIGRATION")
+	thumbBytes := []byte("WEBP-PLAINTEXT-THUMB-BYTES-FOR-PQ-MIGRATION")
+	if err := os.WriteFile(origPath, origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(thumbPath, thumbBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`
+		INSERT INTO assets (id, sha256, orig_name, storage_path, thumb_path, mime, kind, size_bytes, width, height, taken_at, created_at, batch_ts, batch_seq)
+		VALUES (?, ?, 'legacy.jpg', ?, ?, 'image/jpeg', 'image', ?, 100, 100, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', 1000, 0)
+	`, assetID, "deadbeef1234", origPath, thumbPath, len(origBytes))
+	if err != nil {
+		t.Fatalf("insert legacy asset: %v", err)
+	}
+
+	// Run retroactive PQ migration synchronously
+	srv.MigrateLibraryToPQ()
+
+	// Both original and thumbnail on disk must now be LUMAV3 .lumaenc encrypted and plaintext removed
+	thumbPQ := filepath.Join(thumbs.ThumbDir(), "deadbeef1234_md.lumaenc")
+	for _, p := range []string{origPath + ".lumaenc", thumbPQ} {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		if !bytes.HasPrefix(raw, []byte("LUMAV3")) {
+			t.Fatalf("expected %s to be LUMAV3 encrypted after migration", p)
+		}
+	}
+	if _, err := os.Stat(origPath); !os.IsNotExist(err) {
+		t.Fatalf("expected plaintext original %s to be removed after PQ migration", origPath)
+	}
+	if _, err := os.Stat(thumbPath); !os.IsNotExist(err) {
+		t.Fatalf("expected plaintext thumb %s to be removed after PQ migration", thumbPath)
+	}
+
+	// Serving via HTTP must decrypt transparently and return exact original bytes
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/assets/"+assetID+"/file", nil))
+	if rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), origBytes) {
+		t.Fatalf("GET /file status=%d len=%d want 200 len=%d", rec.Code, rec.Body.Len(), len(origBytes))
+	}
+
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest("GET", "/api/assets/"+assetID+"/thumb?size=md", nil))
+	if rec2.Code != 200 || !bytes.Equal(rec2.Body.Bytes(), thumbBytes) {
+		t.Fatalf("GET /thumb status=%d len=%d want 200 len=%d", rec2.Code, rec2.Body.Len(), len(thumbBytes))
+	}
+}
+
+func TestLockedAlbumPQEncryptionOnCreateAndUnlock(t *testing.T) {
+	dir := t.TempDir()
+	conn, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer conn.Close()
+
+	authMgr := auth.New(conn, true)
+	thumbs := media.NewThumbPool(conn, dir, 1)
+	defer thumbs.Close()
+	ing := media.NewIngestor(conn, dir, thumbs)
+	scanner := media.NewExternalScanner(conn, ing)
+	fakeFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}
+	srv := NewServer(conn, authMgr, ing, thumbs, scanner, 8080, fakeFS)
+	h := srv.Handler()
+
+	// Create a password-locked album -> must generate ML-KEM-1024 pq_key_enc
+	body := bytes.NewBufferString(`{"name":"PQ Vault","password":"quantum-safe-password"}`)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/albums", body))
+	if rec.Code != 201 {
+		t.Fatalf("POST /api/albums status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	var pqEnc string
+	if err := conn.QueryRow(`SELECT pq_key_enc FROM albums WHERE id = ?`, created.ID).Scan(&pqEnc); err != nil {
+		t.Fatal(err)
+	}
+	if pqEnc == "" {
+		t.Fatalf("expected non-empty pq_key_enc for locked album")
+	}
+
+	// Simulate a fresh server restart (no keys in RAM) and unlock with password
+	srv2 := NewServer(conn, authMgr, ing, thumbs, scanner, 8080, fakeFS)
+	h2 := srv2.Handler()
+
+	recUnlock := httptest.NewRecorder()
+	h2.ServeHTTP(recUnlock, httptest.NewRequest("POST", "/api/albums/"+created.ID+"/unlock", bytes.NewBufferString(`{"password":"quantum-safe-password"}`)))
+	if recUnlock.Code != 200 {
+		t.Fatalf("unlock failed: status=%d body=%s", recUnlock.Code, recUnlock.Body.String())
+	}
+	vk := srv2.getVaultKey(created.ID)
+	if vk == nil || !vk.HasPQ() {
+		t.Fatalf("expected ML-KEM-1024 keypair loaded in RAM after unlock")
+	}
+}

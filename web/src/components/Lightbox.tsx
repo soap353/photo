@@ -90,6 +90,11 @@ export function Lightbox({
   const panRef = useRef({ x: 0, y: 0 })
   const activeThumbRef = useRef<HTMLImageElement | null>(null)
   const activeImgRef = useRef<HTMLImageElement | null>(null)
+  const activeVideoBoxRef = useRef<HTMLDivElement | null>(null)
+  const wheelRawZoomRef = useRef(1)
+  const wheelSnapTimer = useRef<number | null>(null)
+  const springingRef = useRef(false)
+  const springClearTimer = useRef<number | null>(null)
   const [swipeDx, setSwipeDx] = useState(0)
   const [dismissDy, setDismissDy] = useState(0)
   const [isDismissing, setIsDismissing] = useState(false)
@@ -147,15 +152,26 @@ export function Lightbox({
     }
   }, [])
 
-  // Preload thumbnails immediately (±3) and debounce full-res preloads (±2) so rapid swiping doesn't clog HTTP/1.1
+  // Preload thumbnails immediately (±6) and decode ±2 bitmaps so ultra-fast swiping never shows a blank placeholder
   useEffect(() => {
-    const thumbOffsets = [1, -1, 2, -2, 3, -3]
+    const thumbOffsets = [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]
+    const decodedThumbs: HTMLImageElement[] = []
     for (const off of thumbOffsets) {
       const a = assets[index + off]
       if (a && (a.kind === 'image' || a.hasThumb)) {
         const tUrl = `/api/assets/${a.id}/thumb?size=md&v=${a.hasThumb ? 1 : 0}`
-        if (isVault) void fetchVaultRam(tUrl)
-        else void getOrFetchCachedMedia(tUrl)
+        if (isVault) {
+          void fetchVaultRam(tUrl)
+        } else {
+          void getOrFetchCachedMedia(tUrl).then((blobUrl) => {
+            if (Math.abs(off) <= 2 && blobUrl) {
+              const im = new Image()
+              im.src = blobUrl
+              im.decode?.().catch(() => {})
+              decodedThumbs.push(im)
+            }
+          })
+        }
       }
     }
     if (asset?.kind === 'image' && !imgLoaded && !imgFallback) return
@@ -178,13 +194,14 @@ export function Lightbox({
           }
         }
       }
-    }, 160)
+    }, 90)
     return () => {
       window.clearTimeout(timer)
       for (const im of imgs) {
         if (!im.complete) im.src = ''
       }
       imgs.length = 0
+      decodedThumbs.length = 0
     }
   }, [index, assets, imgLoaded, imgFallback, asset?.kind, isVault])
   const animTimer = useRef<number | null>(null)
@@ -248,12 +265,36 @@ export function Lightbox({
     }
   }
 
-  function applyImgTransform(z: number, x: number, y: number, animate = false) {
+  function elasticZoom(raw: number): number {
+    if (raw >= 1) return Math.min(8, raw)
+    // Progressive rubber-band resistance below 1.0x (0%): harder to pull the farther below 1.0x
+    const pull = Math.max(0, 1 - raw)
+    const damped = (0.48 * pull) / (pull + 0.52)
+    return Math.max(0.52, 1 - damped)
+  }
+
+  function applyImgTransform(z: number, x: number, y: number, animate: boolean | 'spring' = false) {
     zoomRef.current = z
     panRef.current = { x, y }
-    const tr = z > 1 ? `translate(${x}px, ${y}px) scale(${z})` : 'none'
-    const trans = animate ? 'transform 140ms ease-out' : 'none'
-    for (const el of [activeImgRef.current, activeThumbRef.current]) {
+    if (springClearTimer.current !== null) {
+      window.clearTimeout(springClearTimer.current)
+      springClearTimer.current = null
+    }
+    springingRef.current = animate === 'spring'
+    if (animate === 'spring') {
+      springClearTimer.current = window.setTimeout(() => {
+        springClearTimer.current = null
+        springingRef.current = false
+      }, 290)
+    }
+    const tr = z !== 1 ? `translate(${x}px, ${y}px) scale(${z})` : 'none'
+    const trans =
+      animate === 'spring'
+        ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+        : animate
+          ? 'transform 140ms ease-out'
+          : 'none'
+    for (const el of [activeImgRef.current, activeThumbRef.current, activeVideoBoxRef.current]) {
       if (el) {
         el.style.transition = trans
         el.style.transform = tr
@@ -419,6 +460,11 @@ export function Lightbox({
 
   useEffect(() => {
     stopPanCoast()
+    if (wheelSnapTimer.current !== null) {
+      window.clearTimeout(wheelSnapTimer.current)
+      wheelSnapTimer.current = null
+    }
+    wheelRawZoomRef.current = 1
     setPlayLive(false)
     setMode360(Boolean(assets[index]?.is360))
     setVideoFallback(false)
@@ -484,6 +530,8 @@ export function Lightbox({
       stopPanCoast()
       if (animTimer.current !== null) window.clearTimeout(animTimer.current)
       if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
+      if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current)
+      if (springClearTimer.current !== null) window.clearTimeout(springClearTimer.current)
     }
   }, [])
 
@@ -505,6 +553,8 @@ export function Lightbox({
 
   if (!asset) return null
 
+  const canZoom = !mode360 && !playLive && (asset.kind === 'image' || asset.kind === 'video')
+
   function handleImageWheel(e: React.WheelEvent) {
     // Trackpad horizontal two-finger swipe to move between photos in sequence
     if (zoom <= 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 28) {
@@ -517,14 +567,33 @@ export function Lightbox({
       }
       return
     }
-    if (asset.kind !== 'image' || playLive) return
-    e.preventDefault()
+    if (!canZoom) return
+    if (wheelSnapTimer.current !== null) {
+      window.clearTimeout(wheelSnapTimer.current)
+      wheelSnapTimer.current = null
+    }
+    if (zoomRef.current >= 1 && wheelRawZoomRef.current >= 1) {
+      wheelRawZoomRef.current = zoomRef.current
+    }
     const delta = e.deltaY < 0 ? 0.25 : -0.25
-    const next = Math.min(8, Math.max(1, Number((zoomRef.current + delta).toFixed(2))))
-    const nextX = next === 1 ? 0 : panRef.current.x
-    const nextY = next === 1 ? 0 : panRef.current.y
-    applyImgTransform(next, nextX, nextY, true)
-    syncZoomPanState()
+    wheelRawZoomRef.current = Math.min(8, Math.max(-4, Number((wheelRawZoomRef.current + delta).toFixed(3))))
+    const next = Number(elasticZoom(wheelRawZoomRef.current).toFixed(3))
+    if (next < 1) {
+      applyImgTransform(next, 0, 0, false)
+      wheelSnapTimer.current = window.setTimeout(() => {
+        wheelSnapTimer.current = null
+        wheelRawZoomRef.current = 1
+        applyImgTransform(1, 0, 0, 'spring')
+        syncZoomPanState()
+      }, 160)
+    } else if (next <= 1.01) {
+      wheelRawZoomRef.current = 1
+      applyImgTransform(1, 0, 0, true)
+      syncZoomPanState()
+    } else {
+      applyImgTransform(next, panRef.current.x, panRef.current.y, true)
+      syncZoomPanState()
+    }
   }
 
   function applyDragResistance(rawDx: number): number {
@@ -715,7 +784,7 @@ export function Lightbox({
         if (dismissAnim?.closing) return
         stopPanCoast()
         if (animTarget) flushPendingAnimation()
-        if (e.touches.length === 2 && asset.kind === 'image' && !playLive) {
+        if (e.touches.length === 2 && canZoom) {
           const t0 = e.touches[0]
           const t1 = e.touches[1]
           const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
@@ -759,15 +828,21 @@ export function Lightbox({
         }
       }}
       onTouchMove={(e) => {
-        if (e.touches.length === 2 && pinchOrigin.current && asset.kind === 'image' && !playLive) {
+        if (e.touches.length === 2 && pinchOrigin.current && canZoom) {
           const t0 = e.touches[0]
           const t1 = e.touches[1]
           const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
           const midX = (t0.clientX + t1.clientX) / 2
           const midY = (t0.clientY + t1.clientY) / 2
           const orig = pinchOrigin.current
-          const nextZoom = Math.min(8, Math.max(1, orig.zoom * (dist / orig.dist)))
-          if (nextZoom <= 1.01) {
+          const rawZoom = orig.zoom * (dist / orig.dist)
+          const nextZoom = elasticZoom(rawZoom)
+          if (nextZoom < 1) {
+            const t = Math.max(0, (nextZoom - 0.52) / 0.48)
+            const nextPanX = orig.panX * t * 0.35 + (midX - orig.midX) * 0.35
+            const nextPanY = orig.panY * t * 0.35 + (midY - orig.midY) * 0.35
+            applyImgTransform(nextZoom, nextPanX, nextPanY, false)
+          } else if (nextZoom <= 1.01) {
             applyImgTransform(1, 0, 0, false)
           } else {
             const scaleFactor = nextZoom / orig.zoom
@@ -819,6 +894,10 @@ export function Lightbox({
         if (pinchOrigin.current) {
           if (e.touches.length < 2) {
             pinchOrigin.current = null
+            if (zoomRef.current < 1) {
+              wheelRawZoomRef.current = 1
+              applyImgTransform(1, 0, 0, 'spring')
+            }
             syncZoomPanState()
           }
           return
@@ -829,7 +908,7 @@ export function Lightbox({
           startPanCoast(vx, vy)
           return
         }
-        if (!didDrag.current && e.changedTouches.length === 1 && asset.kind === 'image' && !playLive) {
+        if (!didDrag.current && e.changedTouches.length === 1 && canZoom) {
           const now = Date.now()
           if (now - lastTapRef.current < 280) {
             lastTapRef.current = 0
@@ -1070,7 +1149,8 @@ export function Lightbox({
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseUp}
           onDoubleClick={() => {
-            if (asset.kind !== 'image') return
+            if (!canZoom) return
+            wheelRawZoomRef.current = zoomRef.current > 1 ? 1 : 2.5
             if (zoomRef.current > 1) {
               applyImgTransform(1, 0, 0, true)
             } else {
@@ -1123,7 +1203,7 @@ export function Lightbox({
               willChange: flyingIn || animTarget || swipeDx !== 0 || isDismissing || dismissAnim ? 'transform' : undefined,
             }}
           >
-            {([-1, 0, 1] as const).map((offset) => {
+            {([-2, -1, 0, 1, 2] as const).map((offset) => {
               const slideAsset = assets[index + offset]
               if (!slideAsset) return null
               const isCurrent = offset === 0
@@ -1173,7 +1253,18 @@ export function Lightbox({
                   ) : slideAsset.kind === 'video' ? (
                     isCurrent ? (
                       <div
+                        ref={activeVideoBoxRef}
                         className="relative w-full h-full flex items-center justify-center"
+                        style={{
+                          transform: zoom !== 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
+                          cursor: zoom > 1 ? 'grab' : undefined,
+                          transition:
+                            dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
+                              ? 'none'
+                              : springingRef.current
+                                ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+                                : 'transform 140ms ease-out',
+                        }}
                         onClick={(e) => {
                           if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
                         }}
@@ -1224,8 +1315,14 @@ export function Lightbox({
                       </div>
                     ) : slideAsset.hasThumb ? (
                       <img
-                        src={`/api/assets/${slideAsset.id}/thumb?size=md`}
+                        src={
+                          (isVault
+                            ? getVaultRamSync(`/api/assets/${slideAsset.id}/thumb?size=md&v=1`)
+                            : getCachedSync(`/api/assets/${slideAsset.id}/thumb?size=md&v=1`)) ||
+                          `/api/assets/${slideAsset.id}/thumb?size=md&v=1`
+                        }
                         alt={slideAsset.origName}
+                        decoding={Math.abs(offset) <= 1 ? 'sync' : 'async'}
                         className="w-full h-full object-contain select-none pointer-events-none"
                       />
                     ) : (
@@ -1291,11 +1388,13 @@ export function Lightbox({
                           draggable={false}
                           className="absolute inset-0 w-full h-full object-contain select-none pointer-events-none"
                           style={{
-                            transform: zoom > 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
+                            transform: zoom !== 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
                             transition:
                               dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                                 ? 'none'
-                                : 'transform 140ms ease-out',
+                                : springingRef.current
+                                  ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+                                  : 'transform 140ms ease-out',
                           }}
                         />
                       )}
@@ -1314,8 +1413,8 @@ export function Lightbox({
                         }
                         alt={slideAsset.origName}
                         draggable={false}
-                        decoding={isCurrent ? 'sync' : 'async'}
-                        fetchPriority={isCurrent ? 'high' : 'low'}
+                        decoding={Math.abs(offset) <= 1 ? 'sync' : 'async'}
+                        fetchPriority={isCurrent ? 'high' : Math.abs(offset) === 1 ? 'high' : 'low'}
                         onLoad={() => {
                           if (isCurrent) setLoadedAssetId(slideAsset.id)
                         }}
@@ -1338,13 +1437,15 @@ export function Lightbox({
                         style={
                           isCurrent
                             ? {
-                                transform: zoom > 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
+                                transform: zoom !== 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
                                 cursor: zoom > 1 ? 'grab' : 'pointer',
                                 opacity: imgLoaded || imgFallback || !currentThumbUrl ? 1 : 0,
                                 transition:
                                   dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                                     ? 'none'
-                                    : 'transform 140ms ease-out',
+                                    : springingRef.current
+                                      ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+                                      : 'transform 140ms ease-out',
                               }
                             : { cursor: 'pointer' }
                         }

@@ -3,8 +3,10 @@ package media
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -20,16 +22,150 @@ import (
 const (
 	vaultMagicV1   = "LUMAV1"
 	vaultMagicV2   = "LUMAV2"
+	vaultMagicV3   = "LUMAV3" // Hybrid Post-Quantum: ML-KEM-1024 (FIPS 203) + AES-256-GCM-AAD
 	vaultChunkSize = 1024 * 1024 // 1 MB chunks for O(1) video seeking
 	vaultHeaderLen = 6 + 4 + 8 + 8
+	vaultV3HdrLen  = vaultHeaderLen + mlkem.CiphertextSize1024 // 26 + 1568 = 1594 bytes
 )
+
+// VaultKey holds both the classical 32-byte AES/Argon2id key and the ML-KEM-1024 PQ keypair.
+type VaultKey struct {
+	Classic []byte // 32 bytes
+	DK      *mlkem.DecapsulationKey1024
+	EK      *mlkem.EncapsulationKey1024
+}
+
+func (vk *VaultKey) Valid() bool {
+	return vk != nil && len(vk.Classic) == 32
+}
+
+func (vk *VaultKey) HasPQ() bool {
+	return vk != nil && len(vk.Classic) == 32 && vk.DK != nil && vk.EK != nil
+}
+
+func (vk *VaultKey) Zeroize() {
+	if vk == nil {
+		return
+	}
+	clear(vk.Classic)
+	vk.DK = nil
+	vk.EK = nil
+}
+
+// LoadOrCreateMasterPQKey loads or generates the host's ML-KEM-1024 + classical master key at <dataDir>/.luma.key (0600).
+// Layout: 32-byte classical key || 64-byte ML-KEM-1024 seed (96 bytes total).
+func LoadOrCreateMasterPQKey(dataDir string) (*VaultKey, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	keyPath := filepath.Join(dataDir, ".luma.key")
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+		raw = make([]byte, 32+mlkem.SeedSize)
+		if _, err := io.ReadFull(rand.Reader, raw); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(keyPath, raw, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	if len(raw) != 32+mlkem.SeedSize {
+		return nil, errors.New("corrupt master key file")
+	}
+	dk, err := mlkem.NewDecapsulationKey1024(raw[32:])
+	if err != nil {
+		return nil, err
+	}
+	classic := make([]byte, 32)
+	copy(classic, raw[:32])
+	clear(raw)
+	return &VaultKey{
+		Classic: classic,
+		DK:      dk,
+		EK:      dk.EncapsulationKey(),
+	}, nil
+}
+
+// GenerateEncryptedPQSeed creates a fresh ML-KEM-1024 keypair and wraps its 64-byte seed using AES-256-GCM under classicKey.
+func GenerateEncryptedPQSeed(classicKey []byte) (string, *mlkem.DecapsulationKey1024, error) {
+	if len(classicKey) != 32 {
+		return "", nil, errors.New("invalid key length")
+	}
+	seed := make([]byte, mlkem.SeedSize)
+	if _, err := io.ReadFull(rand.Reader, seed); err != nil {
+		return "", nil, err
+	}
+	dk, err := mlkem.NewDecapsulationKey1024(seed)
+	if err != nil {
+		clear(seed)
+		return "", nil, err
+	}
+	block, err := aes.NewCipher(classicKey)
+	if err != nil {
+		clear(seed)
+		return "", nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		clear(seed)
+		return "", nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		clear(seed)
+		return "", nil, err
+	}
+	sealed := gcm.Seal(nonce, nonce, seed, []byte("luma-pq-seed-v3"))
+	clear(seed)
+	return base64.StdEncoding.EncodeToString(sealed), dk, nil
+}
+
+// DecryptPQSeed unwraps an album's encrypted ML-KEM-1024 seed using its Argon2id classicKey.
+func DecryptPQSeed(encB64 string, classicKey []byte) (*mlkem.DecapsulationKey1024, error) {
+	if encB64 == "" || len(classicKey) != 32 {
+		return nil, errors.New("missing encrypted PQ seed")
+	}
+	raw, err := base64.StdEncoding.DecodeString(encB64)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(classicKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	ns := gcm.NonceSize()
+	if len(raw) <= ns {
+		return nil, errors.New("invalid encrypted PQ seed")
+	}
+	seed, err := gcm.Open(nil, raw[:ns], raw[ns:], []byte("luma-pq-seed-v3"))
+	if err != nil {
+		return nil, err
+	}
+	defer clear(seed)
+	return mlkem.NewDecapsulationKey1024(seed)
+}
+
+func combineHybridKey(classicKey, pqShared []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte("luma-pq-v3:"))
+	h.Write(classicKey)
+	h.Write(pqShared)
+	return h.Sum(nil)
+}
 
 func IsVaultFile(path string) bool {
 	return strings.HasSuffix(path, ".lumaenc")
 }
 
-// IsVaultFileV2 checks whether an existing .lumaenc file already uses the LUMAV2 authenticated header.
-func IsVaultFileV2(path string) bool {
+// IsVaultFileV3 checks whether an existing .lumaenc file already uses the LUMAV3 PQ header.
+func IsVaultFileV3(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
@@ -39,7 +175,7 @@ func IsVaultFileV2(path string) bool {
 	if _, err := io.ReadFull(f, magic[:]); err != nil {
 		return false
 	}
-	return string(magic[:]) == vaultMagicV2
+	return string(magic[:]) == vaultMagicV3
 }
 
 // NewVaultSalt returns a 16-byte cryptographically random hex-encoded salt for Argon2id key derivation.
@@ -86,10 +222,11 @@ func makeChunkAAD(hdr []byte, chunkIdx uint32, isFinal bool) []byte {
 	return aad[:]
 }
 
-// EncryptFileToVault encrypts srcPath into dstPath using chunked AES-256-GCM with per-chunk AAD (LUMAV2).
-func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
-	if len(key) != 32 {
-		return errors.New("invalid vault key length")
+// EncryptFileToVaultPQ encrypts srcPath into dstPath using Hybrid Post-Quantum LUMAV3
+// (ML-KEM-1024 per-file encapsulation + AES-256-GCM-AAD). Falls back to LUMAV2 if PQ key is nil.
+func EncryptFileToVaultPQ(srcPath, dstPath string, vk *VaultKey) error {
+	if !vk.Valid() {
+		return errors.New("invalid vault key")
 	}
 	inFile, err := os.Open(srcPath)
 	if err != nil {
@@ -103,7 +240,19 @@ func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 	}
 	origSize := info.Size()
 
-	block, err := aes.NewCipher(key)
+	fileKey := vk.Classic
+	magic := vaultMagicV2
+	var pqCT []byte
+	if vk.HasPQ() {
+		shared, ct := vk.EK.Encapsulate()
+		fileKey = combineHybridKey(vk.Classic, shared)
+		clear(shared)
+		defer clear(fileKey)
+		pqCT = ct
+		magic = vaultMagicV3
+	}
+
+	block, err := aes.NewCipher(fileKey)
 	if err != nil {
 		return err
 	}
@@ -134,12 +283,17 @@ func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 	}()
 
 	var hdr [vaultHeaderLen]byte
-	copy(hdr[:6], vaultMagicV2)
+	copy(hdr[:6], magic)
 	binary.BigEndian.PutUint32(hdr[6:10], vaultChunkSize)
 	binary.BigEndian.PutUint64(hdr[10:18], uint64(origSize))
 	copy(hdr[18:26], baseNonce[:])
 	if _, err := outFile.Write(hdr[:]); err != nil {
 		return err
+	}
+	if len(pqCT) > 0 {
+		if _, err := outFile.Write(pqCT); err != nil {
+			return err
+		}
 	}
 
 	bufSize := int64(vaultChunkSize)
@@ -170,6 +324,7 @@ func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 			return readErr
 		}
 	}
+	_ = inFile.Close()
 	if err := outFile.Close(); err != nil {
 		return err
 	}
@@ -180,19 +335,24 @@ func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
 	return nil
 }
 
-// ReencryptVaultFile migrates an existing vault file (e.g. LUMAV1 -> LUMAV2) atomically using oldKey -> newKey.
-func ReencryptVaultFile(vaultPath string, oldKey, newKey []byte) error {
-	tmpPlain := vaultPath + ".mig.plain"
-	defer os.Remove(tmpPlain)
-	if err := DecryptVaultToFile(vaultPath, tmpPlain, oldKey); err != nil {
-		return err
-	}
-	return EncryptFileToVault(tmpPlain, vaultPath, newKey)
+// EncryptFileToVault encrypts srcPath into dstPath using classical LUMAV2 (kept for compatibility).
+func EncryptFileToVault(srcPath, dstPath string, key []byte) error {
+	return EncryptFileToVaultPQ(srcPath, dstPath, &VaultKey{Classic: key})
 }
 
-// DecryptVaultToFile decrypts a .lumaenc file (LUMAV1 or LUMAV2) back to dstPath.
-func DecryptVaultToFile(srcPath, dstPath string, key []byte) error {
-	vr, _, err := OpenVaultReader(srcPath, key)
+// ReencryptVaultFilePQ migrates an existing vault file (LUMAV1/V2 -> LUMAV3 PQ) atomically.
+func ReencryptVaultFilePQ(vaultPath string, oldKey, newKey *VaultKey) error {
+	tmpPlain := vaultPath + ".mig.plain"
+	defer os.Remove(tmpPlain)
+	if err := DecryptVaultToFilePQ(vaultPath, tmpPlain, oldKey); err != nil {
+		return err
+	}
+	return EncryptFileToVaultPQ(tmpPlain, vaultPath, newKey)
+}
+
+// DecryptVaultToFilePQ decrypts a .lumaenc file (LUMAV1, LUMAV2, or LUMAV3 PQ) back to dstPath.
+func DecryptVaultToFilePQ(srcPath, dstPath string, vk *VaultKey) error {
+	vr, _, err := OpenVaultReaderPQ(srcPath, vk)
 	if err != nil {
 		return err
 	}
@@ -217,6 +377,7 @@ func DecryptVaultToFile(srcPath, dstPath string, key []byte) error {
 	if _, err := io.Copy(outFile, vr); err != nil {
 		return err
 	}
+	_ = vr.Close()
 	if err := outFile.Close(); err != nil {
 		return err
 	}
@@ -227,12 +388,13 @@ func DecryptVaultToFile(srcPath, dstPath string, key []byte) error {
 	return nil
 }
 
-// VaultReader provides io.ReadSeekCloser over a chunked AES-256-GCM vault file (LUMAV1 or LUMAV2) for HTTP Range streaming.
+// VaultReader provides io.ReadSeekCloser over a chunked AES-256-GCM vault file (LUMAV1, LUMAV2, or LUMAV3 PQ).
 type VaultReader struct {
 	f         *os.File
 	gcm       cipher.AEAD
 	hdr       [vaultHeaderLen]byte
-	isV2      bool
+	dataOff   int64
+	useAAD    bool
 	chunkSize int64
 	origSize  int64
 	baseNonce [8]byte
@@ -242,8 +404,8 @@ type VaultReader struct {
 	curPlain  []byte
 }
 
-func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) {
-	if len(key) != 32 {
+func OpenVaultReaderPQ(vaultPath string, vk *VaultKey) (*VaultReader, int64, error) {
+	if !vk.Valid() {
 		return nil, 0, errors.New("invalid vault key")
 	}
 	f, err := os.Open(vaultPath)
@@ -256,7 +418,7 @@ func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) 
 		return nil, 0, err
 	}
 	magic := string(hdr[:6])
-	if magic != vaultMagicV1 && magic != vaultMagicV2 {
+	if magic != vaultMagicV1 && magic != vaultMagicV2 && magic != vaultMagicV3 {
 		_ = f.Close()
 		return nil, 0, errors.New("invalid vault header")
 	}
@@ -267,7 +429,30 @@ func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) 
 		return nil, 0, errors.New("corrupt vault header")
 	}
 
-	block, err := aes.NewCipher(key)
+	fileKey := vk.Classic
+	dataOff := int64(vaultHeaderLen)
+	if magic == vaultMagicV3 {
+		if !vk.HasPQ() {
+			_ = f.Close()
+			return nil, 0, errors.New("missing PQ decapsulation key for LUMAV3 file")
+		}
+		pqCT := make([]byte, mlkem.CiphertextSize1024)
+		if _, err := io.ReadFull(f, pqCT); err != nil {
+			_ = f.Close()
+			return nil, 0, err
+		}
+		shared, err := vk.DK.Decapsulate(pqCT)
+		if err != nil {
+			_ = f.Close()
+			return nil, 0, fmt.Errorf("ml-kem decapsulate: %w", err)
+		}
+		fileKey = combineHybridKey(vk.Classic, shared)
+		clear(shared)
+		defer clear(fileKey)
+		dataOff = int64(vaultV3HdrLen)
+	}
+
+	block, err := aes.NewCipher(fileKey)
 	if err != nil {
 		_ = f.Close()
 		return nil, 0, err
@@ -282,13 +467,18 @@ func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) 
 		f:         f,
 		gcm:       gcm,
 		hdr:       hdr,
-		isV2:      magic == vaultMagicV2,
+		dataOff:   dataOff,
+		useAAD:    magic == vaultMagicV2 || magic == vaultMagicV3,
 		chunkSize: chunkSize,
 		origSize:  origSize,
 		curChunk:  -1,
 	}
 	copy(vr.baseNonce[:], hdr[18:26])
 	return vr, origSize, nil
+}
+
+func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) {
+	return OpenVaultReaderPQ(vaultPath, &VaultKey{Classic: key})
 }
 
 func (vr *VaultReader) loadChunk(idx int64) error {
@@ -312,13 +502,13 @@ func (vr *VaultReader) loadChunk(idx int64) error {
 		vr.encBuf = make([]byte, encLen)
 	}
 	encSlice := vr.encBuf[:encLen]
-	encOff := int64(vaultHeaderLen) + idx*(vr.chunkSize+overhead)
+	encOff := vr.dataOff + idx*(vr.chunkSize+overhead)
 	if _, err := vr.f.ReadAt(encSlice, encOff); err != nil {
 		return err
 	}
 	nonce := makeChunkNonce(vr.baseNonce[:], uint32(idx))
 	var aad []byte
-	if vr.isV2 {
+	if vr.useAAD {
 		aad = makeChunkAAD(vr.hdr[:], uint32(idx), isFinal)
 	}
 	plain, err := vr.gcm.Open(vr.curPlain[:0], nonce, encSlice, aad)

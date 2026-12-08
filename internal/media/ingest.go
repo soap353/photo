@@ -51,6 +51,10 @@ func NewIngestor(db *sql.DB, dataDir string, thumbs *ThumbPool) *Ingestor {
 	return &Ingestor{db: db, dataDir: dataDir, thumbs: thumbs}
 }
 
+func (in *Ingestor) DataDir() string {
+	return in.dataDir
+}
+
 func (in *Ingestor) PrimaryStorageDir() string {
 	return db.GetSetting(in.db, "storage_dir", filepath.Join(in.dataDir, "library"))
 }

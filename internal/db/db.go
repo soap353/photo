@@ -132,6 +132,7 @@ func migrate(conn *sql.DB) error {
 		`ALTER TABLE assets ADD COLUMN batch_ts INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE assets ADD COLUMN batch_seq INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE albums ADD COLUMN vault_salt TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE albums ADD COLUMN pq_key_enc TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_batch ON assets(batch_ts DESC, batch_seq ASC)`,
 		`UPDATE assets SET batch_ts = CAST(strftime('%s', created_at) AS INTEGER) * 1000, batch_seq = rowid WHERE batch_ts = 0`,
