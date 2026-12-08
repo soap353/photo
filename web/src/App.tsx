@@ -248,7 +248,7 @@ function LumaApp() {
     document.documentElement.classList.toggle('theme-dark', theme === 'dark')
     document.documentElement.classList.toggle('theme-light', theme === 'light')
     localStorage.setItem('luma-theme', theme)
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#121214' : '#e4e4e7')
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#121214' : '#fafafa')
     if (defaultsApplied.current) {
       void api.patchSettings({ theme }).catch(() => {})
     }

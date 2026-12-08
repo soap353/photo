@@ -648,7 +648,7 @@ export function Lightbox({
     if (!v) return
     setVideoReady(false)
     return onFirstVideoFrame(v, () => setVideoReady(true))
-  }, [index, videoFallback, videoQuality, playLive])
+  }, [index, videoFallback, videoQuality, playLive, mode360])
 
   // Keep the 4 most recently viewed Lightbox items warm in memory (LRU = 4)
   useEffect(() => {
@@ -1315,9 +1315,11 @@ export function Lightbox({
           </button>
           <button
             onClick={() => {
+              stopVideoZoomLoop()
               applyImgTransform(1, 0, 0, false)
               syncZoomPanState()
               setPlayLive(false)
+              setVideoReady(false)
               setMode360((v) => !v)
             }}
             title="Toggle 360° Photosphere"
@@ -1601,7 +1603,7 @@ export function Lightbox({
                         )}
                         <video
                           ref={activeVideoRef}
-                          key={`${slideAsset.id}-${videoFallback ? 'fb' : videoQuality}`}
+                          key={`${slideAsset.id}-${videoFallback ? 'fb' : videoQuality}-${mode360 ? '360' : '2d'}`}
                           src={
                             videoQuality !== 'original'
                               ? `/api/assets/${slideAsset.id}/stream?q=${videoQuality}`
