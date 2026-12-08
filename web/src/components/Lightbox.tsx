@@ -9,14 +9,11 @@ import {
   Globe,
   Heart,
   Info,
-  Maximize2,
   Pause,
   Play,
   Shuffle,
   Tag,
   Trash2,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react'
 import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
@@ -92,11 +89,34 @@ export function Lightbox({
   const stallTimesRef = useRef<number[]>([])
   const resumeTimeRef = useRef<number>(0)
   const [videoReady, setVideoReady] = useState(false)
-  const [vidPlaying, setVidPlaying] = useState(false)
-  const [vidTime, setVidTime] = useState(0)
-  const [vidDuration, setVidDuration] = useState(0)
-  const [vidMuted, setVidMuted] = useState(false)
-  const [vidBufferedPct, setVidBufferedPct] = useState(0)
+  const videoZoomCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const vidZoomAnimRef = useRef<{
+    curZ: number
+    curX: number
+    curY: number
+    startZ: number
+    startX: number
+    startY: number
+    targetZ: number
+    targetX: number
+    targetY: number
+    startT: number
+    durMs: number
+    raf: number | null
+  }>({
+    curZ: 1,
+    curX: 0,
+    curY: 0,
+    startZ: 1,
+    startX: 0,
+    startY: 0,
+    targetZ: 1,
+    targetX: 0,
+    targetY: 0,
+    startT: 0,
+    durMs: 0,
+    raf: null,
+  })
   const [imgFallback, setImgFallback] = useState(false)
   const [loadedAssetId, setLoadedAssetId] = useState<string | null>(null)
   const imgLoaded = Boolean(asset && loadedAssetId === asset.id)
@@ -306,6 +326,86 @@ export function Lightbox({
     return raw
   }
 
+  function stopVideoZoomLoop() {
+    const a = vidZoomAnimRef.current
+    if (a.raf !== null) {
+      cancelAnimationFrame(a.raf)
+      a.raf = null
+    }
+    a.curZ = 1
+    a.curX = 0
+    a.curY = 0
+    a.targetZ = 1
+    a.targetX = 0
+    a.targetY = 0
+    const canvas = videoZoomCanvasRef.current
+    if (canvas) canvas.style.display = 'none'
+  }
+
+  function startVideoZoomLoop() {
+    const a = vidZoomAnimRef.current
+    if (a.raf !== null) return
+    const tick = (now: number) => {
+      const canvas = videoZoomCanvasRef.current
+      const video = activeVideoRef.current
+      if (!canvas || !video) {
+        a.raf = null
+        return
+      }
+      if (a.durMs > 0) {
+        const rawT = Math.min(1, Math.max(0, (now - a.startT) / a.durMs))
+        // Smooth critically damped ease-out (zero overshoot)
+        const ease = 1 - Math.pow(1 - rawT, 3)
+        a.curZ = a.startZ + (a.targetZ - a.startZ) * ease
+        a.curX = a.startX + (a.targetX - a.startX) * ease
+        a.curY = a.startY + (a.targetY - a.startY) * ease
+        if (rawT >= 1) {
+          a.curZ = a.targetZ
+          a.curX = a.targetX
+          a.curY = a.targetY
+          a.durMs = 0
+        }
+      } else {
+        a.curZ = a.targetZ
+        a.curX = a.targetX
+        a.curY = a.targetY
+      }
+
+      const settledAtOne = a.durMs === 0 && Math.abs(a.curZ - 1) < 0.001 && Math.abs(a.curX) < 0.5 && Math.abs(a.curY) < 0.5
+      if (settledAtOne) {
+        canvas.style.display = 'none'
+        a.raf = null
+        return
+      }
+
+      if (canvas.style.display !== 'block') canvas.style.display = 'block'
+      const cw = canvas.clientWidth || window.innerWidth
+      const ch = canvas.clientHeight || window.innerHeight
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const pw = Math.round(cw * dpr)
+      const ph = Math.round(ch * dpr)
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw
+        canvas.height = ph
+      }
+      const ctx = canvas.getContext('2d', { alpha: false })
+      if (ctx && video.videoWidth > 0 && video.videoHeight > 0) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        ctx.fillStyle = '#000000'
+        ctx.fillRect(0, 0, cw, ch)
+        const vAR = video.videoWidth / video.videoHeight
+        const cAR = cw / ch
+        const drawW = vAR > cAR ? cw : ch * vAR
+        const drawH = vAR > cAR ? cw / vAR : ch
+        ctx.translate(cw / 2 + a.curX, ch / 2 + a.curY)
+        ctx.scale(a.curZ, a.curZ)
+        ctx.drawImage(video, -drawW / 2, -drawH / 2, drawW, drawH)
+      }
+      a.raf = requestAnimationFrame(tick)
+    }
+    a.raf = requestAnimationFrame(tick)
+  }
+
   function applyImgTransform(z: number, x: number, y: number, animate: boolean | 'spring' = false) {
     zoomRef.current = z
     panRef.current = { x, y }
@@ -321,8 +421,6 @@ export function Lightbox({
       }, 290)
     }
     const tr = z !== 1 ? `translate(${x}px, ${y}px) scale(${z})` : 'none'
-    // Always keep translate3d + permanent GPU layer on video container so Chromium/Safari never tear down the HW video surface
-    const trVideo = `translate3d(${x}px, ${y}px, 0) scale(${z})`
     const trans =
       animate === 'spring'
         ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
@@ -335,10 +433,22 @@ export function Lightbox({
         el.style.transform = tr
       }
     }
-    const vb = activeVideoBoxRef.current
-    if (vb) {
-      vb.style.transition = trans
-      vb.style.transform = trVideo
+    // For videos, never CSS-scale the <video> element; drive the viewport-sized GPU canvas overlay instead
+    if (videoZoomCanvasRef.current) {
+      const a = vidZoomAnimRef.current
+      a.startZ = a.curZ
+      a.startX = a.curX
+      a.startY = a.curY
+      a.targetZ = z
+      a.targetX = x
+      a.targetY = y
+      a.startT = performance.now()
+      a.durMs = animate === 'spring' ? 260 : animate ? 140 : 0
+      if (z !== 1 || a.curZ !== 1 || a.durMs > 0) {
+        startVideoZoomLoop()
+      } else {
+        stopVideoZoomLoop()
+      }
     }
   }
 
@@ -515,13 +625,10 @@ export function Lightbox({
     }
     stallTimesRef.current = []
     resumeTimeRef.current = 0
+    stopVideoZoomLoop()
     setVideoQuality('original')
     setVideoFallback(false)
     setVideoReady(false)
-    setVidPlaying(false)
-    setVidTime(0)
-    setVidDuration(assets[index]?.durationSec || 0)
-    setVidBufferedPct(0)
     setImgFallback(false)
     applyImgTransform(1, 0, 0, false)
     setZoom(1)
@@ -691,6 +798,7 @@ export function Lightbox({
   useEffect(() => {
     return () => {
       stopPanCoast()
+      stopVideoZoomLoop()
       if (animTimer.current !== null) window.clearTimeout(animTimer.current)
       if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
       if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current)
@@ -813,6 +921,12 @@ export function Lightbox({
       e.preventDefault()
       dragOrigin.current = { x: e.clientX, y: e.clientY, panX: panRef.current.x, panY: panRef.current.y }
       return
+    }
+    const targetEl = e.target as HTMLElement
+    if (targetEl.tagName === 'VIDEO') {
+      // Keep native video controls bar (bottom 56px) interactive, while allowing swiping anywhere else on the video
+      const vRect = targetEl.getBoundingClientRect()
+      if (e.clientY >= vRect.bottom - 56) return
     }
     swipeOrigin.current = { x: e.clientX, y: e.clientY, axis: null, active: true }
   }
@@ -1471,17 +1585,7 @@ export function Lightbox({
                       <div
                         ref={activeVideoBoxRef}
                         className="relative w-full h-full flex items-center justify-center"
-                        style={{
-                          transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                          willChange: 'transform',
-                          cursor: zoom > 1 ? 'grab' : 'pointer',
-                          transition:
-                            dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
-                              ? 'none'
-                              : springingRef.current
-                                ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
-                                : 'none',
-                        }}
+                        style={{ cursor: zoom > 1 ? 'grab' : undefined }}
                         onClick={(e) => {
                           if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
                         }}
@@ -1506,27 +1610,12 @@ export function Lightbox({
                                 : currentFileUrl || `/api/assets/${slideAsset.id}/file`
                           }
                           preload="auto"
+                          controls
                           autoPlay
                           playsInline
-                          muted={vidMuted}
                           onLoadedData={() => setVideoReady(true)}
                           onCanPlay={() => setVideoReady(true)}
-                          onPlay={() => setVidPlaying(true)}
-                          onPause={() => setVidPlaying(false)}
-                          onVolumeChange={(e) => setVidMuted(e.currentTarget.muted)}
-                          onDurationChange={(e) => {
-                            if (Number.isFinite(e.currentTarget.duration)) setVidDuration(e.currentTarget.duration)
-                          }}
-                          onTimeUpdate={(e) => setVidTime(e.currentTarget.currentTime)}
-                          onProgress={(e) => {
-                            const v = e.currentTarget
-                            if (v.duration > 0 && v.buffered.length > 0) {
-                              const end = v.buffered.end(v.buffered.length - 1)
-                              setVidBufferedPct(Math.min(100, Math.round((end / v.duration) * 100)))
-                            }
-                          }}
                           onLoadedMetadata={(e) => {
-                            if (Number.isFinite(e.currentTarget.duration)) setVidDuration(e.currentTarget.duration)
                             if (resumeTimeRef.current > 0.5) {
                               try {
                                 e.currentTarget.currentTime = resumeTimeRef.current
@@ -1564,7 +1653,6 @@ export function Lightbox({
                             }, 1800)
                           }}
                           onPlaying={() => {
-                            setVidPlaying(true)
                             if (videoStallTimer.current !== null) {
                               window.clearTimeout(videoStallTimer.current)
                               videoStallTimer.current = null
@@ -1572,9 +1660,12 @@ export function Lightbox({
                           }}
                           onClick={(e) => {
                             if (didDrag.current) return
+                            const rect = e.currentTarget.getBoundingClientRect()
+                            const y = e.clientY - rect.top
+                            if (y >= rect.height - 56) return
                             if (
                               zoom <= 1 &&
-                              isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height)
+                              isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height, 56)
                             ) {
                               e.preventDefault()
                               onClose()
@@ -1592,6 +1683,11 @@ export function Lightbox({
                           style={{
                             opacity: videoReady || !slideAsset.hasThumb ? 1 : 0,
                           }}
+                        />
+                        <canvas
+                          ref={videoZoomCanvasRef}
+                          className="absolute inset-0 w-full h-full pointer-events-none z-[5]"
+                          style={{ display: 'none' }}
                         />
                       </div>
                     ) : slideAsset.hasThumb ? (
@@ -1767,92 +1863,6 @@ export function Lightbox({
             >
               <ChevronRight className="w-6 h-6" />
             </button>
-          )}
-
-          {/* Lightweight Luma Video Controls Bar (floats outside the zoomed <video> layer for 0-lag 1200% zoom) */}
-          {asset.kind === 'video' && !mode360 && (
-            <div
-              onMouseDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => e.stopPropagation()}
-              className="absolute bottom-20 sm:bottom-5 left-1/2 -translate-x-1/2 z-30 glass-strong rounded-2xl px-3.5 py-2 flex items-center gap-3 w-[min(92vw,34rem)] text-xs"
-              style={{
-                opacity: uiFadeOpacity,
-                pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto',
-                transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'opacity 200ms ease',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  const v = activeVideoRef.current
-                  if (!v) return
-                  if (v.paused) void v.play().catch(() => {})
-                  else v.pause()
-                }}
-                title={vidPlaying ? 'Pause' : 'Play'}
-                className="btn-plain p-1 shrink-0"
-              >
-                {vidPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              </button>
-              <span className="font-mono text-[11px] shrink-0 w-9 text-right" style={{ color: 'var(--text-secondary)' }}>
-                {formatDuration(vidTime)}
-              </span>
-              <div className="relative flex-1 flex items-center h-5">
-                <div className="absolute inset-x-0 h-1 rounded-full overflow-hidden pointer-events-none" style={{ background: 'var(--pill-active)' }}>
-                  <div className="h-full opacity-35" style={{ width: `${vidBufferedPct}%`, background: '#ffffff' }} />
-                </div>
-                <input
-                  type="range"
-                  aria-label="Seek video"
-                  min={0}
-                  max={vidDuration || 1}
-                  step={0.05}
-                  value={Math.min(vidTime, vidDuration || 1)}
-                  onChange={(e) => {
-                    const t = Number(e.target.value)
-                    setVidTime(t)
-                    if (activeVideoRef.current) activeVideoRef.current.currentTime = t
-                  }}
-                  className="relative w-full accent-[var(--accent)] cursor-pointer"
-                />
-              </div>
-              <span className="font-mono text-[11px] shrink-0 w-9" style={{ color: 'var(--text-secondary)' }}>
-                {formatDuration(vidDuration)}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const v = activeVideoRef.current
-                  if (!v) return
-                  v.muted = !v.muted
-                  setVidMuted(v.muted)
-                }}
-                title={vidMuted ? 'Unmute' : 'Mute'}
-                className="btn-plain p-1 shrink-0"
-              >
-                {vidMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const v = activeVideoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
-                  if (!v) return
-                  if (document.fullscreenElement) {
-                    void document.exitFullscreen().catch(() => {})
-                  } else if (v.requestFullscreen) {
-                    void v.requestFullscreen().catch(() => {})
-                  } else if (v.webkitEnterFullscreen) {
-                    v.webkitEnterFullscreen()
-                  }
-                }}
-                title="Fullscreen"
-                className="btn-plain p-1 shrink-0"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
           )}
         </div>
 
