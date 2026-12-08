@@ -401,7 +401,7 @@ export function AlbumsView({
               style={{
                 width: `${albumReorder.activeDrag.width}px`,
                 height: `${albumReorder.activeDrag.height}px`,
-                transform: `translate3d(${albumReorder.activeDrag.startX - albumReorder.activeDrag.offsetX}px, ${albumReorder.activeDrag.startY - albumReorder.activeDrag.offsetY}px, 0) scale(1.06)`,
+                transform: `translate3d(${albumReorder.activeDrag.startX - albumReorder.activeDrag.offsetX}px, ${albumReorder.activeDrag.startY - albumReorder.activeDrag.offsetY}px, 0) scale(0.88)`,
                 transformOrigin: '50% 15%',
                 boxShadow: '0 22px 48px rgba(0, 0, 0, 0.55), 0 0 0 2px var(--accent)',
                 willChange: 'transform',

@@ -203,8 +203,14 @@ button, a {
 
 /* Press-and-hold Custom Grid Reorder animations */
 .luma-tile-pressing {
-  transform: scale(0.91) !important;
-  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+  transform: scale(0.88) !important;
+  filter: brightness(0.86);
+  transition: transform 130ms cubic-bezier(0.2, 0.85, 0.25, 1), filter 130ms ease-out !important;
+  z-index: 2;
+}
+
+.luma-tile-pressing img {
+  transform: scale(1) !important;
 }
 
 @keyframes luma-drop-pulse {

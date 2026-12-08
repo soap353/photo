@@ -65,7 +65,7 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
   const insertIdxRef = useRef<number | null>(null)
   const partedSlotRef = useRef<number | null>(null)
   const ptrRef = useRef({ x: 0, y: 0, lastX: 0, vx: 0 })
-  const swingRef = useRef({ angle: 0, vel: 0, raf: 0 as number | null })
+  const swingRef = useRef({ angle: 0, vel: 0, scale: 0.88, scaleVel: 0, raf: 0 as number | null })
 
   function clearHoldTimers() {
     if (pressTimer.current !== null) {
@@ -167,11 +167,16 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
       s.vel += acc * dt
       s.angle += s.vel * dt
 
+      // Smoothly pop up from pressed scale (0.88) to lifted scale (1.06)
+      const scaleAcc = (1.06 - s.scale) * 260 - s.scaleVel * 22
+      s.scaleVel += scaleAcc * dt
+      s.scale += s.scaleVel * dt
+
       const ghost = ghostRef.current
       if (ghost) {
         const gx = ptr.x - drag.offsetX
         const gy = ptr.y - drag.offsetY
-        ghost.style.transform = `translate3d(${gx.toFixed(1)}px, ${gy.toFixed(1)}px, 0) scale(1.06) rotate(${s.angle.toFixed(2)}deg)`
+        ghost.style.transform = `translate3d(${gx.toFixed(1)}px, ${gy.toFixed(1)}px, 0) scale(${s.scale.toFixed(3)}) rotate(${s.angle.toFixed(2)}deg)`
       }
 
       // Gentle auto-scroll near top or bottom viewport edges while dragging
@@ -283,15 +288,15 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
     clearHoldTimers()
     pendingRef.current = { asset, index, pointerId: e.pointerId, startX, startY, el }
 
-    // Phase 1: slight press-in animation (pushed into the screen)
+    // Phase 1: immediate tactile press-in animation (pushed into the screen)
     pressTimer.current = window.setTimeout(() => {
       pressTimer.current = null
       if (pendingRef.current?.asset.id === asset.id) {
         setPressingId(asset.id)
       }
-    }, 110)
+    }, 20)
 
-    // Phase 2: lift up over all other items
+    // Phase 2: lift up over all other items (snappy 180ms total hold)
     liftTimer.current = window.setTimeout(() => {
       liftTimer.current = null
       const p = pendingRef.current
@@ -303,19 +308,19 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
       const drag: ActiveDrag = {
         asset,
         fromIndex: index,
-        width: rect.width,
-        height: rect.height,
+        width: rect.width / 0.88,
+        height: rect.height / 0.88,
         ar,
         thumbSrc,
-        offsetX: startX - rect.left,
-        offsetY: startY - rect.top,
+        offsetX: (startX - rect.left) / 0.88,
+        offsetY: (startY - rect.top) / 0.88,
         startX,
         startY,
       }
       didReorderDragRef.current = true
       dragRef.current = drag
       ptrRef.current = { x: startX, y: startY, lastX: startX, vx: 0 }
-      swingRef.current = { angle: 0, vel: 0, raf: null }
+      swingRef.current = { angle: 0, vel: 0, scale: 0.88, scaleVel: 0, raf: null }
       setPressingId(null)
       setActiveDrag(drag)
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -327,7 +332,7 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
       }
       computeSlot(startX, startY)
       startSwingLoop()
-    }, 310)
+    }, 180)
   }
 
   return {
