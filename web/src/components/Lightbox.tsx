@@ -265,12 +265,23 @@ export function Lightbox({
     }
   }
 
+  const MAX_ZOOM = 12 // 1200%
+
   function elasticZoom(raw: number): number {
-    if (raw >= 1) return Math.min(8, raw)
-    // Progressive rubber-band resistance below 1.0x (0%): harder to pull the farther below 1.0x
-    const pull = Math.max(0, 1 - raw)
-    const damped = (0.48 * pull) / (pull + 0.52)
-    return Math.max(0.52, 1 - damped)
+    if (raw < 1) {
+      // Progressive rubber-band resistance below 1.0x (0%): harder to pull the farther below 1.0x
+      const pull = 1 - raw
+      const damped = (0.48 * pull) / (pull + 0.52)
+      return Math.max(0.52, 1 - damped)
+    }
+    if (raw > MAX_ZOOM) {
+      // Progressive rubber-band resistance above 12.0x (1200%): harder to pull the farther above 1200%
+      const pull = raw - MAX_ZOOM
+      const maxOver = 4.5
+      const damped = (maxOver * pull) / (pull + maxOver)
+      return Math.min(MAX_ZOOM + maxOver, MAX_ZOOM + damped)
+    }
+    return raw
   }
 
   function applyImgTransform(z: number, x: number, y: number, animate: boolean | 'spring' = false) {
@@ -290,7 +301,7 @@ export function Lightbox({
     const tr = z !== 1 ? `translate(${x}px, ${y}px) scale(${z})` : 'none'
     const trans =
       animate === 'spring'
-        ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+        ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
         : animate
           ? 'transform 140ms ease-out'
           : 'none'
@@ -572,18 +583,35 @@ export function Lightbox({
       window.clearTimeout(wheelSnapTimer.current)
       wheelSnapTimer.current = null
     }
-    if (zoomRef.current >= 1 && wheelRawZoomRef.current >= 1) {
+    if (zoomRef.current >= 1 && zoomRef.current <= MAX_ZOOM && wheelRawZoomRef.current >= 1 && wheelRawZoomRef.current <= MAX_ZOOM) {
       wheelRawZoomRef.current = zoomRef.current
     }
-    const delta = e.deltaY < 0 ? 0.25 : -0.25
-    wheelRawZoomRef.current = Math.min(8, Math.max(-4, Number((wheelRawZoomRef.current + delta).toFixed(3))))
+    const step = zoomRef.current >= 5 ? 0.75 : zoomRef.current >= 2 ? 0.4 : 0.25
+    const delta = e.deltaY < 0 ? step : -step
+    const prevZoom = zoomRef.current
+    wheelRawZoomRef.current = Math.min(28, Math.max(-4, Number((wheelRawZoomRef.current + delta).toFixed(3))))
     const next = Number(elasticZoom(wheelRawZoomRef.current).toFixed(3))
     if (next < 1) {
+      if (prevZoom > 1.01) {
+        wheelRawZoomRef.current = 1
+        applyImgTransform(1, 0, 0, true)
+        syncZoomPanState()
+        return
+      }
       applyImgTransform(next, 0, 0, false)
       wheelSnapTimer.current = window.setTimeout(() => {
         wheelSnapTimer.current = null
         wheelRawZoomRef.current = 1
         applyImgTransform(1, 0, 0, 'spring')
+        syncZoomPanState()
+      }, 160)
+    } else if (next > MAX_ZOOM) {
+      applyImgTransform(next, panRef.current.x, panRef.current.y, false)
+      wheelSnapTimer.current = window.setTimeout(() => {
+        wheelSnapTimer.current = null
+        wheelRawZoomRef.current = MAX_ZOOM
+        const ratio = MAX_ZOOM / Math.max(MAX_ZOOM, zoomRef.current)
+        applyImgTransform(MAX_ZOOM, panRef.current.x * ratio, panRef.current.y * ratio, 'spring')
         syncZoomPanState()
       }, 160)
     } else if (next <= 1.01) {
@@ -897,6 +925,10 @@ export function Lightbox({
             if (zoomRef.current < 1) {
               wheelRawZoomRef.current = 1
               applyImgTransform(1, 0, 0, 'spring')
+            } else if (zoomRef.current > MAX_ZOOM) {
+              wheelRawZoomRef.current = MAX_ZOOM
+              const ratio = MAX_ZOOM / Math.max(MAX_ZOOM, zoomRef.current)
+              applyImgTransform(MAX_ZOOM, panRef.current.x * ratio, panRef.current.y * ratio, 'spring')
             }
             syncZoomPanState()
           }
@@ -1262,7 +1294,7 @@ export function Lightbox({
                             dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                               ? 'none'
                               : springingRef.current
-                                ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+                                ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
                                 : 'transform 140ms ease-out',
                         }}
                         onClick={(e) => {
@@ -1393,7 +1425,7 @@ export function Lightbox({
                               dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                                 ? 'none'
                                 : springingRef.current
-                                  ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+                                  ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
                                   : 'transform 140ms ease-out',
                           }}
                         />
@@ -1444,7 +1476,7 @@ export function Lightbox({
                                   dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                                     ? 'none'
                                     : springingRef.current
-                                      ? 'transform 280ms cubic-bezier(0.22, 1.28, 0.36, 1)'
+                                      ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
                                       : 'transform 140ms ease-out',
                               }
                             : { cursor: 'pointer' }
