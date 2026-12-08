@@ -51,16 +51,8 @@ export function rememberLightboxItem(id: string, kind: 'image' | 'video', url: s
     im.src = url
     im.decode?.().catch(() => {})
     entry.img = im
-  } else if (kind === 'video') {
-    // Keep a warm detached <video> buffer for recently viewed videos
-    const v = document.createElement('video')
-    v.muted = true
-    v.playsInline = true
-    v.preload = 'auto'
-    v.src = url
-    v.load()
-    entry.video = v
   }
+  // For videos, track recency in the 4-item LRU without spawning a duplicate <video> hardware decoder
 
   memLru.set(id, entry)
   while (memLru.size > MAX_LIGHTBOX_MEMORY) {
@@ -85,11 +77,11 @@ export function clearLightboxMemory(): void {
 }
 
 /**
- * Proactively pre-buffers upcoming video URLs (up to 2 at a time) so the browser
- * HTTP cache & media decoder already have initial segments ready before opening.
+ * Proactively pre-buffers the next upcoming video URL (at most 1 at a time, metadata-only)
+ * so the moov atom / headers are cached without competing with the active video decoder.
  */
 export function syncVideoPrebuffers(urls: string[]): void {
-  const wanted = new Set(urls.slice(0, 2))
+  const wanted = new Set(urls.slice(0, 1))
   for (const [u, v] of prebufferPool) {
     if (!wanted.has(u)) {
       v.pause()
@@ -103,9 +95,8 @@ export function syncVideoPrebuffers(urls: string[]): void {
     const v = document.createElement('video')
     v.muted = true
     v.playsInline = true
-    v.preload = 'auto'
+    v.preload = 'metadata'
     v.src = u
-    v.load()
     prebufferPool.set(u, v)
   }
 }

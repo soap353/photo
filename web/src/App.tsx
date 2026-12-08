@@ -1010,22 +1010,14 @@ function LumaApp() {
                   </div>
                 )}
 
-                {/* Active Filter/Sort Summary */}
-                {(mediaFilter !== 'media' || activeTag || sortBy !== 'added_desc') && (
+                {/* Active Filter Summary (media type / tag only; never shown for sort changes) */}
+                {(mediaFilter !== 'media' || activeTag) && (
                   <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    <span>
-                      {(() => {
-                        const [k, d] = sortBy.split('_')
-                        const f = SORT_FIELDS.find((x) => x.key === k)
-                        return `${f?.label || 'Date Created'} (${d === 'asc' ? '↑ Asc' : '↓ Desc'})`
-                      })()}
-                    </span>
-                    {mediaFilter !== 'media' && <span>· {mediaFilter}</span>}
-                    {activeTag && <span>· #{activeTag}</span>}
+                    {mediaFilter !== 'media' && <span>{mediaFilter}</span>}
+                    {activeTag && <span>#{activeTag}</span>}
                     <button
                       onClick={() => {
                         setMediaFilter('media')
-                        setSortBy('added_desc')
                         setActiveTag('')
                       }}
                       className="btn-plain btn-accent text-[11px]"

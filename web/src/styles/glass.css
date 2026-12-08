@@ -17,7 +17,7 @@
   --pill-active: rgba(113, 113, 122, 0.20);
   --accent: #e4e4e7;
   --danger: #f87171;
-  --backdrop: rgba(9, 9, 11, 0.82);
+  --backdrop: rgba(9, 9, 11, 0.92);
 }
 
 .theme-light {
@@ -32,7 +32,7 @@
   --pill-active: #eef2f6;
   --accent: #2563eb;
   --danger: #dc2626;
-  --backdrop: rgba(15, 23, 42, 0.42);
+  --backdrop: rgba(15, 23, 42, 0.86);
 }
 
 html, body {
@@ -70,8 +70,6 @@ button, a {
 
 .luma-backdrop {
   background: var(--backdrop);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
 }
 
 /* Disable expensive GPU backdrop-filter blur on mobile for 60-120fps scrolling & gestures */

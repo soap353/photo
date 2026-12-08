@@ -664,16 +664,17 @@ export function Lightbox({
     }
   }, [asset?.id, asset?.kind, currentFileUrl, videoQuality, isVault])
 
-  // Proactively pre-buffer adjacent videos (±1) so video buffer doesn't start at 0% on open
+  // Pre-buffer only the next video (+1) after a short delay so the active video/UI gets 100% bandwidth on open
   useEffect(() => {
-    const urls: string[] = []
-    for (const off of [1, -1]) {
-      const a = assets[index + off]
-      if (a && a.kind === 'video') {
-        urls.push(`/api/assets/${a.id}/file`)
-      }
+    const nextAsset = assets[index + 1]
+    if (!nextAsset || nextAsset.kind !== 'video') {
+      syncVideoPrebuffers([])
+      return
     }
-    syncVideoPrebuffers(urls)
+    const t = window.setTimeout(() => {
+      syncVideoPrebuffers([`/api/assets/${nextAsset.id}/file`])
+    }, 500)
+    return () => window.clearTimeout(t)
   }, [index, assets])
 
   function fillSlideshowQueue(currentIdx: number) {
