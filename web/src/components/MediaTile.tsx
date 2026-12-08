@@ -236,7 +236,13 @@ export const MediaTile = memo(function MediaTile({
         </div>
       )}
 
-      {asset.liveVideoId && !compactOverlay && !selectMode && (
+      {asset.is360 && !compactOverlay && !selectMode && (
+        <div className="absolute top-1.5 left-1.5 bg-black/60 text-white px-1.5 py-0.5 text-[9px] tracking-wider font-semibold pointer-events-none rounded-sm">
+          360°
+        </div>
+      )}
+
+      {asset.liveVideoId && !asset.is360 && !compactOverlay && !selectMode && (
         <div className="absolute top-1.5 left-1.5 bg-black/55 text-white px-1 py-0.5 text-[9px] tracking-wider font-semibold pointer-events-none rounded-sm">
           LIVE
         </div>
@@ -259,6 +265,7 @@ export const MediaTile = memo(function MediaTile({
   prev.asset.id === next.asset.id &&
   prev.asset.hasThumb === next.asset.hasThumb &&
   prev.asset.isFavorite === next.asset.isFavorite &&
+  prev.asset.is360 === next.asset.is360 &&
   prev.useSmallThumb === next.useSmallThumb &&
   prev.compactOverlay === next.compactOverlay &&
   prev.selectMode === next.selectMode &&

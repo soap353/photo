@@ -66,19 +66,31 @@ const SORT_FIELDS: { key: 'taken' | 'added' | 'name' | 'size'; label: string; de
 
 function loadSavedFilters(scopeKey: string): { mediaFilter: MediaFilter; sortBy: SortOption; activeTag: string } {
   try {
+    // One-time migration to switch default sort from taken_desc to added_desc for existing installs
+    if (!localStorage.getItem('luma-sort-default-v2')) {
+      localStorage.setItem('luma-sort-default-v2', '1')
+      const mainRaw = localStorage.getItem('luma-filter:main')
+      if (mainRaw) {
+        const p = JSON.parse(mainRaw)
+        if (!p.sortBy || p.sortBy === 'taken_desc') {
+          p.sortBy = 'added_desc'
+          localStorage.setItem('luma-filter:main', JSON.stringify(p))
+        }
+      }
+    }
     const raw = localStorage.getItem(`luma-filter:${scopeKey}`)
     if (raw) {
       const parsed = JSON.parse(raw)
       return {
         mediaFilter: parsed.mediaFilter || 'media',
-        sortBy: parsed.sortBy || 'taken_desc',
+        sortBy: parsed.sortBy || 'added_desc',
         activeTag: parsed.activeTag || '',
       }
     }
   } catch {
     // ignore
   }
-  return { mediaFilter: 'media', sortBy: 'taken_desc', activeTag: '' }
+  return { mediaFilter: 'media', sortBy: 'added_desc', activeTag: '' }
 }
 
 export default function App() {
@@ -428,15 +440,21 @@ function LumaApp() {
         setUploadPct(Math.min(99, Math.max(1, Math.round((loaded / totalBytes) * 100))))
       }
 
+      const batchTs = Date.now()
       const worker = async () => {
         while (nextIdx < arr.length) {
           const idx = nextIdx++
           const file = arr[idx]
           try {
-            const res = await api.uploadFiles([file], albumId, (pct) => {
-              loadedPerFile[idx] = (pct / 100) * Math.max(1, file.size)
-              updateProgress()
-            })
+            const res = await api.uploadFiles(
+              [file],
+              albumId,
+              (pct) => {
+                loadedPerFile[idx] = (pct / 100) * Math.max(1, file.size)
+                updateProgress()
+              },
+              { batchTs, batchSeq: idx }
+            )
             loadedPerFile[idx] = Math.max(1, file.size)
             updateProgress()
             added += res.uploaded.filter((u) => !u.duplicate).length
@@ -941,7 +959,7 @@ function LumaApp() {
                 )}
 
                 {/* Active Filter/Sort Summary */}
-                {(mediaFilter !== 'media' || activeTag || sortBy !== 'taken_desc') && (
+                {(mediaFilter !== 'media' || activeTag || sortBy !== 'added_desc') && (
                   <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                     <span>
                       {(() => {
@@ -955,7 +973,7 @@ function LumaApp() {
                     <button
                       onClick={() => {
                         setMediaFilter('media')
-                        setSortBy('taken_desc')
+                        setSortBy('added_desc')
                         setActiveTag('')
                       }}
                       className="btn-plain btn-accent text-[11px]"

@@ -10,6 +10,8 @@ interface Props {
   track1FallbackSrc?: string
   isDualTrackEAC?: boolean
   kind: 'image' | 'video'
+  loopVideo?: boolean
+  onVideoEnded?: () => void
   uiHidden?: boolean
   onToggleUi?: () => void
 }
@@ -184,6 +186,8 @@ export function PhotosphereViewer({
   track1FallbackSrc,
   isDualTrackEAC,
   kind,
+  loopVideo = true,
+  onVideoEnded,
   uiHidden,
   onToggleUi,
 }: Props) {
@@ -322,7 +326,7 @@ export function PhotosphereViewer({
       const v = document.createElement('video')
       v.crossOrigin = 'anonymous'
       v.playsInline = true
-      v.loop = true
+      v.loop = loopVideo
       v.muted = false
       v.preload = 'auto'
       v.src = src
@@ -399,6 +403,9 @@ export function PhotosphereViewer({
       v.addEventListener('play', onPlay)
       v.addEventListener('pause', onPause)
       v.addEventListener('seeked', onSeeked)
+      v.addEventListener('ended', () => {
+        if (alive && !loopVideo) onVideoEnded?.()
+      })
       v.addEventListener('error', onErr)
 
       v.play().catch(() => {

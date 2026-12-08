@@ -91,18 +91,33 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trackParam := r.URL.Query().Get("track")
-	args := []string{"-loglevel", "error", "-i", inputArg}
+	enc := s.thumbs.HWEncoder()
+	args := []string{"-loglevel", "error"}
+	if enc == "h264_vaapi" {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	args = append(args, "-i", inputArg)
 	if trackParam != "" {
 		if idx, err := strconv.Atoi(trackParam); err == nil && idx >= 0 && idx <= 5 {
 			args = append(args, "-map", fmt.Sprintf("0:v:%d", idx), "-an")
 		}
 	}
-	args = append(args,
-		"-c:v", "libx264",
-		"-preset", "veryfast",
-		"-crf", "23",
-		"-pix_fmt", "yuv420p",
-	)
+	switch enc {
+	case "h264_nvenc":
+		args = append(args, "-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", "23", "-pix_fmt", "yuv420p")
+	case "h264_qsv":
+		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23", "-pix_fmt", "nv12")
+	case "h264_amf":
+		args = append(args, "-c:v", "h264_amf", "-quality", "speed", "-pix_fmt", "yuv420p")
+	case "h264_videotoolbox":
+		args = append(args, "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p")
+	case "h264_vaapi":
+		args = append(args, "-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "23")
+	case "h264_v4l2m2m":
+		args = append(args, "-c:v", "h264_v4l2m2m", "-b:v", "6M", "-pix_fmt", "yuv420p")
+	default:
+		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p")
+	}
 	if trackParam == "" {
 		args = append(args, "-c:a", "aac")
 	}
@@ -836,7 +851,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"dedupeEnabled":     db.GetSetting(s.db, "dedupe_enabled", "true") != "false",
 		"uploadConcurrency": conc,
 		"defaultZoom":       defZoom,
-		"defaultSort":       db.GetSetting(s.db, "default_sort", "taken_desc"),
+		"defaultSort":       db.GetSetting(s.db, "default_sort", "added_desc"),
 		"serverPort":        serverPort,
 		"activePort":        s.port,
 		"authMode":          mode,

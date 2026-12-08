@@ -72,6 +72,7 @@ func main() {
 	ingestor.PurgeExpiredTrash()
 	// Resume any thumbnails/sprites interrupted by a previous restart
 	thumbs.RegenerateMissing()
+	go ingestor.Backfill360Metadata()
 	scanner := media.NewExternalScanner(conn, ingestor)
 	scanner.StartPeriodic(15 * time.Minute)
 

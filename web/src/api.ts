@@ -32,6 +32,7 @@ export interface Asset {
   cameraModel: string
   exif: Record<string, unknown>
   isFavorite: boolean
+  is360?: boolean
   externalFolderId?: string
   tags: string[]
 }
@@ -166,7 +167,8 @@ export const api = {
   uploadFiles: (
     files: File[],
     albumId: string | undefined,
-    onProgress: (pct: number) => void
+    onProgress: (pct: number) => void,
+    batchMeta?: { batchTs: number; batchSeq: number }
   ): Promise<{ uploaded: { id: string; duplicate: boolean; kind: string; origName: string }[] }> => {
     return new Promise((resolve, reject) => {
       const fd = new FormData()
@@ -175,7 +177,14 @@ export const api = {
         fd.append('files', f)
       }
       const xhr = new XMLHttpRequest()
-      const url = albumId ? `/api/assets/upload?album_id=${encodeURIComponent(albumId)}` : '/api/assets/upload'
+      const qp = new URLSearchParams()
+      if (albumId) qp.set('album_id', albumId)
+      if (batchMeta) {
+        qp.set('batch_ts', String(batchMeta.batchTs))
+        qp.set('batch_seq', String(batchMeta.batchSeq))
+      }
+      const qs = qp.toString()
+      const url = qs ? `/api/assets/upload?${qs}` : '/api/assets/upload'
       xhr.open('POST', url)
       xhr.withCredentials = true
       xhr.upload.onprogress = (e) => {

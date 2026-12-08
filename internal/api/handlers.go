@@ -174,6 +174,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"authMode":      mode,
 		"authenticated": authed,
 		"hasFFmpeg":     s.thumbs.HasFFmpeg(),
+		"hwEncoder":     s.thumbs.HWEncoder(),
 		"lanUrls":       LANURLs(s.port),
 		"stats": map[string]any{
 			"total":  totalAssets,
@@ -263,6 +264,7 @@ type AssetDTO struct {
 	CameraModel      string         `json:"cameraModel"`
 	Exif             map[string]any `json:"exif"`
 	IsFavorite       bool           `json:"isFavorite"`
+	Is360            bool           `json:"is360,omitempty"`
 	ExternalFolderID string         `json:"externalFolderId,omitempty"`
 	Tags             []string       `json:"tags"`
 }
@@ -271,12 +273,12 @@ const assetColsA = `a.id, a.sha256, a.kind, a.orig_name, a.mime, a.size_bytes, a
 
 func orderByForSort(sort string) string {
 	switch sort {
+	case "taken_desc":
+		return "a.taken_at DESC, a.batch_ts DESC, a.batch_seq ASC"
 	case "taken_asc":
-		return "a.taken_at ASC, a.created_at ASC"
-	case "added_desc":
-		return "a.created_at DESC, a.taken_at DESC"
+		return "a.taken_at ASC, a.batch_ts ASC, a.batch_seq ASC"
 	case "added_asc":
-		return "a.created_at ASC, a.taken_at ASC"
+		return "a.batch_ts ASC, a.batch_seq ASC, a.rowid ASC"
 	case "name_asc":
 		return "LOWER(a.orig_name) ASC"
 	case "name_desc":
@@ -286,7 +288,8 @@ func orderByForSort(sort string) string {
 	case "size_asc":
 		return "a.size_bytes ASC"
 	default:
-		return "a.taken_at DESC, a.created_at DESC"
+		// Default ("added_desc"): newest batches first, preserving exact upload order within each batch
+		return "a.batch_ts DESC, a.batch_seq ASC, a.rowid ASC"
 	}
 }
 
@@ -393,6 +396,11 @@ func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
 		a.IsFavorite = isFav == 1
 		a.Exif = map[string]any{}
 		_ = json.Unmarshal([]byte(exifStr), &a.Exif)
+		if v, ok := a.Exif["is360"].(bool); ok && v {
+			a.Is360 = true
+		} else if strings.HasSuffix(strings.ToLower(a.OrigName), ".360") {
+			a.Is360 = true
+		}
 		out = append(out, a)
 	}
 	rows.Close()
@@ -441,6 +449,12 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	albumID := strings.TrimSpace(r.URL.Query().Get("album_id"))
+	batchTs, _ := strconv.ParseInt(r.URL.Query().Get("batch_ts"), 10, 64)
+	if batchTs <= 0 {
+		batchTs = time.Now().UTC().UnixMilli()
+	}
+	batchSeqBase, _ := strconv.Atoi(r.URL.Query().Get("batch_seq"))
+	fileIdx := 0
 	albumLocked := albumID != "" && s.isAlbumLocked(albumID)
 	if albumLocked && len(s.getVaultKey(albumID)) != 32 {
 		writeErr(w, http.StatusForbidden, "album_locked")
@@ -468,7 +482,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			ClientLastMod: pendingLastMod,
 			SkipMirror:    albumLocked,
 			SkipThumb:     albumLocked,
+			BatchTs:       batchTs,
+			BatchSeq:      batchSeqBase + fileIdx,
 		})
+		fileIdx++
 		pendingLastMod = time.Time{}
 		part.Close()
 		if err != nil {

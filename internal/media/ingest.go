@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -62,6 +63,8 @@ type IngestOptions struct {
 	ClientLastMod time.Time
 	SkipMirror    bool
 	SkipThumb     bool
+	BatchTs       int64
+	BatchSeq      int
 }
 
 // SaveUpload streams r to a temp file, hashes SHA-256 for optional deduplication, extracts full metadata,
@@ -158,6 +161,9 @@ func (in *Ingestor) SaveUploadWithOptions(r io.Reader, origName string, opts Ing
 	if !origMod.IsZero() {
 		exifMap["fileModifiedAt"] = origMod.Format(time.RFC3339)
 	}
+	if (kind == "image" || kind == "video") && Detect360File(tmpPath, origName) {
+		exifMap["is360"] = true
+	}
 
 	// Managed storage layout: MM/DD/YYYY (default) or YYYY/MM
 	folderFmt := db.GetSetting(in.db, "folder_format", "MM/DD/YYYY")
@@ -207,10 +213,15 @@ func (in *Ingestor) SaveUploadWithOptions(r io.Reader, origName string, opts Ing
 	}
 	exifBytes, _ := json.Marshal(exifMap)
 
+	batchTs := opts.BatchTs
+	if batchTs <= 0 {
+		batchTs = time.Now().UTC().UnixMilli()
+	}
+
 	_, err = in.db.Exec(`
-		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, width, height, duration_sec, taken_at, camera_model, exif_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, dbHash, kind, origName, mimeType, n, destPath, probeW, probeH, probeDur, takenAt, cameraModel, string(exifBytes),
+		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, width, height, duration_sec, taken_at, camera_model, exif_json, batch_ts, batch_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, dbHash, kind, origName, mimeType, n, destPath, probeW, probeH, probeDur, takenAt, cameraModel, string(exifBytes), batchTs, opts.BatchSeq,
 	)
 	if err != nil {
 		_ = os.Remove(destPath)
@@ -231,6 +242,99 @@ func (in *Ingestor) SaveUploadWithOptions(r io.Reader, origName string, opts Ing
 	}
 
 	return &IngestResult{ID: id, Duplicate: false, Kind: kind, OrigName: origName}, nil
+}
+
+// Detect360File checks extension (.360) and XMP/MP4 spherical metadata (GPano / GSpherical / sv3d)
+// in the head (256 KB) and tail (64 KB) of the file.
+func Detect360File(path, origName string) bool {
+	if strings.HasSuffix(strings.ToLower(origName), ".360") {
+		return true
+	}
+	if IsVaultFile(path) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	markers := [][]byte{
+		[]byte("GSpherical:Spherical"),
+		[]byte("GPano:ProjectionType"),
+		[]byte("UsePanoramaViewer"),
+		[]byte("ProjectionType>equirectangular"),
+		[]byte("ProjectionType=\"equirectangular\""),
+		[]byte("sv3d"),
+	}
+	hasMarker := func(buf []byte) bool {
+		for _, m := range markers {
+			if bytes.Contains(buf, m) {
+				return true
+			}
+		}
+		return false
+	}
+	headLen := int64(256 * 1024)
+	if info.Size() < headLen {
+		headLen = info.Size()
+	}
+	head := make([]byte, headLen)
+	n, _ := io.ReadFull(f, head)
+	if hasMarker(head[:n]) {
+		return true
+	}
+	if info.Size() > headLen {
+		tailLen := int64(64 * 1024)
+		off := info.Size() - tailLen
+		if off < headLen {
+			off = headLen
+			tailLen = info.Size() - off
+		}
+		tail := make([]byte, tailLen)
+		tn, _ := f.ReadAt(tail, off)
+		if hasMarker(tail[:tn]) {
+			return true
+		}
+	}
+	return false
+}
+
+// Backfill360Metadata scans existing 2:1 or .360 assets once on startup to tag is360 in exif_json.
+func (in *Ingestor) Backfill360Metadata() {
+	rows, err := in.db.Query(`
+		SELECT id, orig_name, storage_path, exif_json
+		FROM assets
+		WHERE deleted_at IS NULL
+		  AND kind IN ('image', 'video')
+		  AND exif_json NOT LIKE '%"is360"%'
+		  AND (LOWER(orig_name) LIKE '%.360' OR (width > 0 AND height > 0 AND width * 10 >= height * 19 AND width * 10 <= height * 21))`)
+	if err != nil {
+		return
+	}
+	type cand struct{ id, name, path, exifJSON string }
+	var cands []cand
+	for rows.Next() {
+		var c cand
+		if rows.Scan(&c.id, &c.name, &c.path, &c.exifJSON) == nil {
+			cands = append(cands, c)
+		}
+	}
+	rows.Close()
+	for _, c := range cands {
+		if !Detect360File(c.path, c.name) {
+			continue
+		}
+		meta := map[string]any{}
+		_ = json.Unmarshal([]byte(c.exifJSON), &meta)
+		meta["is360"] = true
+		if b, err := json.Marshal(meta); err == nil {
+			_, _ = in.db.Exec(`UPDATE assets SET exif_json = ? WHERE id = ?`, string(b), c.id)
+		}
+	}
 }
 
 func (in *Ingestor) pairLivePhoto(id, kind, origName string) {

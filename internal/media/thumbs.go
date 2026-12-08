@@ -35,9 +35,11 @@ type ThumbJob struct {
 type ThumbPool struct {
 	db        *sql.DB
 	thumbDir  string
-	ffmpeg    string
-	ffprobe   string
-	jobs      chan ThumbJob
+	ffmpeg      string
+	ffprobe     string
+	hwMu        sync.RWMutex
+	hwEncoder   string
+	jobs        chan ThumbJob
 	wg          sync.WaitGroup
 	closeOnce   sync.Once
 	onDone      func()
@@ -75,11 +77,15 @@ func NewThumbPool(db *sql.DB, dataDir string, workers int) *ThumbPool {
 		}
 	}
 	p := &ThumbPool{
-		db:       db,
-		thumbDir: thumbDir,
-		ffmpeg:   ffmpeg,
-		ffprobe:  ffprobe,
-		jobs:     make(chan ThumbJob, 2048),
+		db:        db,
+		thumbDir:  thumbDir,
+		ffmpeg:    ffmpeg,
+		ffprobe:   ffprobe,
+		hwEncoder: "libx264",
+		jobs:      make(chan ThumbJob, 2048),
+	}
+	if ffmpeg != "" {
+		go p.detectHWEncoder()
 	}
 	for i := 0; i < workers; i++ {
 		p.wg.Add(1)
@@ -138,6 +144,58 @@ func (p *ThumbPool) HasFFmpeg() bool {
 
 func (p *ThumbPool) FFmpegPath() string {
 	return p.ffmpeg
+}
+
+func (p *ThumbPool) HWEncoder() string {
+	p.hwMu.RLock()
+	enc := p.hwEncoder
+	p.hwMu.RUnlock()
+	if enc == "" {
+		return "libx264"
+	}
+	return enc
+}
+
+// detectHWEncoder probes a real 1-frame encode for each platform hardware H.264 encoder,
+// falling back to libx264 if none are usable on this machine.
+func (p *ThumbPool) detectHWEncoder() {
+	var candidates []string
+	switch runtime.GOOS {
+	case "windows":
+		candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf"}
+	case "darwin":
+		candidates = []string{"h264_videotoolbox"}
+	default:
+		candidates = []string{"h264_nvenc", "h264_vaapi", "h264_qsv", "h264_v4l2m2m"}
+	}
+	for _, enc := range candidates {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		var args []string
+		if enc == "h264_vaapi" {
+			if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
+				cancel()
+				continue
+			}
+			args = []string{"-hide_banner", "-loglevel", "error", "-vaapi_device", "/dev/dri/renderD128", "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.1", "-vf", "format=nv12,hwupload", "-frames:v", "1", "-c:v", enc, "-f", "null", "-"}
+		} else {
+			if enc == "h264_v4l2m2m" {
+				if _, err := os.Stat("/dev/video11"); err != nil {
+					cancel()
+					continue
+				}
+			}
+			args = []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.1", "-frames:v", "1", "-pix_fmt", "yuv420p", "-c:v", enc, "-f", "null", "-"}
+		}
+		err := exec.CommandContext(ctx, p.ffmpeg, args...).Run()
+		cancel()
+		if err == nil {
+			p.hwMu.Lock()
+			p.hwEncoder = enc
+			p.hwMu.Unlock()
+			log.Printf("Hardware video encoder enabled: %s", enc)
+			return
+		}
+	}
 }
 
 func (p *ThumbPool) ThumbDir() string {

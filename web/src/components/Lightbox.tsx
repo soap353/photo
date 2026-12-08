@@ -9,6 +9,9 @@ import {
   Globe,
   Heart,
   Info,
+  Pause,
+  Play,
+  Shuffle,
   Tag,
   Trash2,
   X,
@@ -65,7 +68,12 @@ export function Lightbox({
   const [uiHidden, setUiHidden] = useState(false)
   const [showAllMeta, setShowAllMeta] = useState(false)
   const [playLive, setPlayLive] = useState(false)
-  const [mode360, setMode360] = useState(false)
+  const [mode360, setMode360] = useState(() => Boolean(assets[index]?.is360))
+  const [slideshow, setSlideshow] = useState(false)
+  const [slideshowPaused, setSlideshowPaused] = useState(false)
+  const [slideshowSec, setSlideshowSec] = useState<3 | 5 | 10>(5)
+  const [slideshowShuffle, setSlideshowShuffle] = useState(false)
+  const visitedSlidesRef = useRef<Set<number>>(new Set())
   const [videoFallback, setVideoFallback] = useState(false)
   const [videoReady, setVideoReady] = useState(false)
   const [imgFallback, setImgFallback] = useState(false)
@@ -412,7 +420,7 @@ export function Lightbox({
   useEffect(() => {
     stopPanCoast()
     setPlayLive(false)
-    setMode360(false)
+    setMode360(Boolean(assets[index]?.is360))
     setVideoFallback(false)
     setVideoReady(false)
     setImgFallback(false)
@@ -435,6 +443,41 @@ export function Lightbox({
     setVideoReady(false)
     return onFirstVideoFrame(v, () => setVideoReady(true))
   }, [index, videoFallback, playLive])
+
+  function advanceSlideshow() {
+    if (assets.length <= 1) {
+      setSlideshow(false)
+      return
+    }
+    if (slideshowShuffle) {
+      const visited = visitedSlidesRef.current
+      visited.add(index)
+      if (visited.size >= assets.length) {
+        visited.clear()
+        visited.add(index)
+      }
+      const choices: number[] = []
+      for (let i = 0; i < assets.length; i++) {
+        if (!visited.has(i)) choices.push(i)
+      }
+      const nextIdx = choices[Math.floor(Math.random() * choices.length)] ?? 0
+      onIndexChange(nextIdx)
+    } else if (index < assets.length - 1) {
+      animateTo(index + 1, index)
+    } else {
+      onIndexChange(0)
+    }
+  }
+
+  // Slideshow timer for photos (videos wait for onEnded before advancing)
+  useEffect(() => {
+    if (!slideshow || slideshowPaused || !asset) return
+    if (asset.kind === 'video') return
+    const t = window.setTimeout(() => {
+      advanceSlideshow()
+    }, slideshowSec * 1000)
+    return () => window.clearTimeout(t)
+  }, [slideshow, slideshowPaused, slideshowSec, slideshowShuffle, index, assets.length, asset?.kind])
 
   useEffect(() => {
     return () => {
@@ -867,6 +910,23 @@ export function Lightbox({
         >
           <button
             onClick={() => {
+              if (slideshow) {
+                setSlideshow(false)
+                setSlideshowPaused(false)
+              } else {
+                visitedSlidesRef.current = new Set([index])
+                setSlideshow(true)
+                setSlideshowPaused(false)
+                setUiHidden(true)
+              }
+            }}
+            title={slideshow ? 'Stop Slideshow' : 'Start Slideshow'}
+            className={`btn-plain p-1 inline-flex items-center gap-1 text-xs ${slideshow ? 'btn-accent' : ''}`}
+          >
+            {slideshow && !slideshowPaused ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+          </button>
+          <button
+            onClick={() => {
               applyImgTransform(1, 0, 0, false)
               syncZoomPanState()
               setPlayLive(false)
@@ -876,7 +936,7 @@ export function Lightbox({
             className={`btn-plain p-1 inline-flex items-center gap-1 text-xs ${mode360 ? 'btn-accent' : ''}`}
           >
             <Globe className="w-4 h-4" />
-            <span>360°</span>
+            <span>{mode360 ? '2D' : '360°'}</span>
           </button>
           <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
             <Heart
@@ -923,6 +983,50 @@ export function Lightbox({
           </button>
         </div>
       </div>
+
+      {/* Floating Slideshow Controls (visible when UI is shown) */}
+      {slideshow && (
+        <div
+          className="absolute top-16 sm:top-4 left-1/2 -translate-x-1/2 z-30 glass-strong px-3 py-1.5 flex items-center gap-3 text-xs"
+          style={{
+            opacity: uiFadeOpacity,
+            pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto',
+            transition: 'opacity 200ms ease',
+          }}
+        >
+          <button
+            onClick={() => setSlideshowPaused((p) => !p)}
+            title={slideshowPaused ? 'Resume Slideshow' : 'Pause Slideshow'}
+            className="btn-plain p-1"
+          >
+            {slideshowPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            onClick={() => setSlideshowSec((s) => (s === 3 ? 5 : s === 5 ? 10 : 3))}
+            title="Slideshow interval"
+            className="btn-plain font-mono text-[11px] px-1"
+          >
+            {slideshowSec}s
+          </button>
+          <button
+            onClick={() => setSlideshowShuffle((v) => !v)}
+            title="Shuffle"
+            className={`btn-plain p-1 ${slideshowShuffle ? 'btn-accent' : ''}`}
+          >
+            <Shuffle className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => {
+              setSlideshow(false)
+              setSlideshowPaused(false)
+            }}
+            title="Stop Slideshow"
+            className="btn-plain p-1"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Add-to-Album Popover */}
       {showAlbums && (
@@ -1059,6 +1163,10 @@ export function Lightbox({
                           : undefined
                       }
                       kind={slideAsset.kind === 'video' || slideAsset.origName.toLowerCase().endsWith('.360') ? 'video' : 'image'}
+                      loopVideo={!(slideshow && !slideshowPaused)}
+                      onVideoEnded={() => {
+                        if (slideshow && !slideshowPaused) advanceSlideshow()
+                      }}
                       uiHidden={uiHidden}
                       onToggleUi={() => setUiHidden((v) => !v)}
                     />
@@ -1101,6 +1209,9 @@ export function Lightbox({
                             } else {
                               setUiHidden((v) => !v)
                             }
+                          }}
+                          onEnded={() => {
+                            if (slideshow && !slideshowPaused) advanceSlideshow()
                           }}
                           onError={() => {
                             if (!videoFallback) setVideoFallback(true)
@@ -1436,6 +1547,23 @@ export function Lightbox({
       >
         <button
           onClick={() => {
+            if (slideshow) {
+              setSlideshow(false)
+              setSlideshowPaused(false)
+            } else {
+              visitedSlidesRef.current = new Set([index])
+              setSlideshow(true)
+              setSlideshowPaused(false)
+              setUiHidden(true)
+            }
+          }}
+          title={slideshow ? 'Stop Slideshow' : 'Start Slideshow'}
+          className={`btn-plain p-1 ${slideshow ? 'btn-accent' : ''}`}
+        >
+          {slideshow && !slideshowPaused ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+        </button>
+        <button
+          onClick={() => {
             applyImgTransform(1, 0, 0, false)
             syncZoomPanState()
             setPlayLive(false)
@@ -1445,7 +1573,7 @@ export function Lightbox({
           className={`btn-plain p-1 inline-flex items-center gap-1 text-xs ${mode360 ? 'btn-accent' : ''}`}
         >
           <Globe className="w-5 h-5" />
-          <span className="text-[11px] font-medium">360°</span>
+          <span className="text-[11px] font-medium">{mode360 ? '2D' : '360°'}</span>
         </button>
         <button onClick={toggleFavorite} title="Favorite" className="btn-plain p-1">
           <Heart className="w-5 h-5" fill={asset.isFavorite ? '#fb7185' : 'none'} color={asset.isFavorite ? '#fb7185' : 'currentColor'} />
