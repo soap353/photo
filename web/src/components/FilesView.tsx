@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChevronDown, ChevronUp, Copy, Download, Eye, FileArchive, FileText, Folder, Info, Trash2, Upload, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Copy, Download, FileArchive, FileText, Folder, Info, Trash2, Upload, X } from 'lucide-react'
 import { api, Asset, formatBytes } from '../api'
 
 interface Props {
@@ -239,11 +239,6 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
                   >
                     <Info className="w-4 h-4" />
                   </button>
-                  {viewable && (
-                    <button onClick={() => setPreview(f)} title="Open Viewer" className="btn-plain p-1">
-                      <Eye className="w-4 h-4" />
-                    </button>
-                  )}
                   <a href={`/api/assets/${f.id}/file?download=1`} title="Download" className="btn-plain p-1 inline-flex">
                     <Download className="w-4 h-4" />
                   </a>
@@ -266,7 +261,7 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ background: 'var(--backdrop)', backdropFilter: 'blur(20px)' }}
         >
-          <div className="glass-strong rounded-2xl p-5 w-full max-w-4xl max-h-[88vh] flex flex-col gap-3">
+          <div className="glass-strong rounded-2xl p-5 sm:p-6 w-[95vw] max-w-6xl max-h-[92vh] flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-sm font-semibold truncate">{preview.origName}</div>
@@ -306,20 +301,20 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
                 <audio src={`/api/assets/${preview.id}/file`} controls autoPlay className="w-full max-w-xl" />
               </div>
             ) : previewKind === 'video' ? (
-              <video src={`/api/assets/${preview.id}/file`} controls autoPlay playsInline className="w-full max-h-[72vh] rounded-lg bg-black" />
+              <video src={`/api/assets/${preview.id}/file`} controls autoPlay playsInline className="w-full max-h-[80vh] rounded-lg bg-black" />
             ) : previewKind === 'image' ? (
               <div className="flex-1 min-h-0 flex items-center justify-center overflow-auto">
-                <img src={`/api/assets/${preview.id}/file`} alt={preview.origName} className="max-w-full max-h-[72vh] object-contain rounded-lg" />
+                <img src={`/api/assets/${preview.id}/file`} alt={preview.origName} className="max-w-full max-h-[80vh] object-contain rounded-lg" />
               </div>
             ) : previewKind === 'pdf' ? (
-              <iframe src={`/api/assets/${preview.id}/file`} title={preview.origName} className="w-full h-[72vh] rounded-lg bg-white" />
+              <iframe src={`/api/assets/${preview.id}/file`} title={preview.origName} className="w-full h-[80vh] rounded-lg bg-white" />
             ) : previewKind === 'csv' && textContent !== null ? (() => {
               const delim = fileExt(preview.origName) === 'tsv' ? '\t' : ','
               const rows = parseDelimited(textContent, delim)
               const header = rows[0] || []
               const body = rows.slice(1)
               return (
-                <div className="overflow-auto max-h-[72vh] rounded-lg border" style={{ borderColor: 'var(--line-color)' }}>
+                <div className="overflow-auto max-h-[80vh] rounded-lg border" style={{ borderColor: 'var(--line-color)' }}>
                   <table className="w-full text-left text-xs border-collapse">
                     {header.length > 0 && (
                       <thead className="sticky top-0" style={{ background: 'var(--canvas-bg)' }}>
@@ -348,13 +343,13 @@ export function FilesView({ files, onUploadClick, onRefresh, onToast }: Props) {
               )
             })() : previewKind === 'text' && textContent !== null ? (
               <pre
-                className="overflow-auto max-h-[72vh] p-4 rounded-lg text-xs font-mono leading-relaxed whitespace-pre-wrap break-words"
+                className="overflow-auto max-h-[80vh] p-4 rounded-lg text-xs font-mono leading-relaxed whitespace-pre-wrap break-words"
                 style={{ background: 'rgba(0, 0, 0, 0.25)', border: '1px solid var(--line-color)' }}
               >
                 {textContent}
               </pre>
             ) : previewKind === 'zip' && zipEntries !== null ? (
-              <div className="overflow-auto max-h-[72vh] rounded-lg border divide-y text-xs" style={{ borderColor: 'var(--line-color)' }}>
+              <div className="overflow-auto max-h-[80vh] rounded-lg border divide-y text-xs" style={{ borderColor: 'var(--line-color)' }}>
                 <div className="px-3.5 py-2 font-medium flex items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
                   <FileArchive className="w-3.5 h-3.5" />
                   <span>{zipTotal} item{zipTotal === 1 ? '' : 's'} in archive</span>
