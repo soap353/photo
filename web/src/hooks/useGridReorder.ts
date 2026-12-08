@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Asset } from '../api'
 
 export interface ActiveDrag {
@@ -66,6 +66,68 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
   const partedSlotRef = useRef<number | null>(null)
   const ptrRef = useRef({ x: 0, y: 0, lastX: 0, vx: 0 })
   const swingRef = useRef({ angle: 0, vel: 0, scale: 0.88, scaleVel: 0, raf: 0 as number | null })
+  const prevRectsRef = useRef<Map<string, { left: number; top: number }> | null>(null)
+  const flipCleanupTimer = useRef<number | null>(null)
+
+  // Snapshot visible tile positions right before a grid reflow (FLIP "First")
+  function snapshotTileRects() {
+    const grid = gridRef.current
+    if (!grid) return
+    const map = new Map<string, { left: number; top: number }>()
+    const vh = window.innerHeight
+    const tiles = grid.querySelectorAll<HTMLElement>('[data-asset-id]')
+    for (const el of tiles) {
+      const id = el.dataset.assetId
+      if (!id) continue
+      const r = el.getBoundingClientRect()
+      if (r.width === 0 || r.height === 0 || r.bottom < -200 || r.top > vh + 200) continue
+      map.set(id, { left: r.left, top: r.top })
+    }
+    prevRectsRef.current = map
+  }
+
+  // FLIP "Last -> Invert -> Play": smoothly glide tiles into their new positions on reflow
+  useLayoutEffect(() => {
+    const prev = prevRectsRef.current
+    const grid = gridRef.current
+    if (!prev || !grid) return
+    prevRectsRef.current = null
+
+    const vh = window.innerHeight
+    const moved: HTMLElement[] = []
+    const tiles = grid.querySelectorAll<HTMLElement>('[data-asset-id]')
+    for (const el of tiles) {
+      const id = el.dataset.assetId
+      if (!id) continue
+      const old = prev.get(id)
+      if (!old) continue
+      const r = el.getBoundingClientRect()
+      if (r.width === 0 || r.height === 0 || r.bottom < -200 || r.top > vh + 200) continue
+      const dx = old.left - r.left
+      const dy = old.top - r.top
+      if (Math.hypot(dx, dy) > 1) {
+        el.style.transition = 'none'
+        el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`
+        moved.push(el)
+      }
+    }
+    if (moved.length === 0) return
+
+    // Force layout flush so the inverted start position is committed before transitioning to 0
+    void grid.offsetHeight
+    for (const el of moved) {
+      el.style.transition = 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+      el.style.transform = 'translate3d(0, 0, 0)'
+    }
+    if (flipCleanupTimer.current !== null) window.clearTimeout(flipCleanupTimer.current)
+    flipCleanupTimer.current = window.setTimeout(() => {
+      flipCleanupTimer.current = null
+      for (const el of moved) {
+        el.style.transition = ''
+        el.style.transform = ''
+      }
+    }, 280)
+  }, [partedSlot, assets])
 
   function clearHoldTimers() {
     if (pressTimer.current !== null) {
@@ -132,12 +194,14 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
       // Reset 1-second hover space-parting timer whenever target slot changes
       clearPartTimer()
       if (partedSlotRef.current !== null) {
+        snapshotTileRects()
         partedSlotRef.current = null
         setPartedSlot(null)
       }
       partTimer.current = window.setTimeout(() => {
         partTimer.current = null
         if (dragRef.current && insertIdxRef.current === nextIdx) {
+          snapshotTileRects()
           partedSlotRef.current = nextIdx
           setPartedSlot(nextIdx)
         }
@@ -201,6 +265,9 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
 
     const drag = dragRef.current
     const target = insertIdxRef.current
+    if (partedSlotRef.current !== null || (commit && drag && target !== null)) {
+      snapshotTileRects()
+    }
     dragRef.current = null
     insertIdxRef.current = null
     partedSlotRef.current = null
@@ -312,6 +379,7 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
       clearHoldTimers()
       clearPartTimer()
       stopSwingLoop()
+      if (flipCleanupTimer.current !== null) window.clearTimeout(flipCleanupTimer.current)
     }
   }, [])
 
