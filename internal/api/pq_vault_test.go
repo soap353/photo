@@ -230,3 +230,64 @@ func TestLockedAlbumPQEncryptionOnCreateAndUnlock(t *testing.T) {
 		t.Fatalf("expected ML-KEM-1024 keypair loaded in RAM after unlock")
 	}
 }
+
+func TestCustomSortAndReorderDescAsc(t *testing.T) {
+	dir := t.TempDir()
+	conn, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer conn.Close()
+
+	authMgr := auth.New(conn, true)
+	thumbs := media.NewThumbPool(conn, dir, 1)
+	defer thumbs.Close()
+	ing := media.NewIngestor(conn, dir, thumbs)
+	scanner := media.NewExternalScanner(conn, ing)
+	fakeFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}
+	srv := NewServer(conn, authMgr, ing, thumbs, scanner, 8080, fakeFS)
+	h := srv.Handler()
+
+	// Insert 3 assets in order A (oldest), B, C (newest)
+	for i, id := range []string{"a1", "a2", "a3"} {
+		_, err := conn.Exec(`
+			INSERT INTO assets (id, sha256, orig_name, storage_path, mime, kind, size_bytes, width, height, taken_at, created_at, batch_ts, batch_seq, custom_order)
+			VALUES (?, ?, ?, ?, 'image/jpeg', 'image', 10, 100, 100, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', ?, 0, ?)
+		`, id, "sha-"+id, id+".jpg", filepath.Join(dir, id+".jpg"), int64(1000+i*100), float64(1000+i*100)*10000.0)
+		if err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+
+	// Move a1 between a3 and a2 in custom_desc -> expected desc order: a3, a1, a2
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/assets/reorder", bytes.NewBufferString(`{"assetId":"a1","beforeId":"a3","afterId":"a2","dir":"desc"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("reorder failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	listOrder := func(sortParam string) []string {
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest("GET", "/api/assets?sort="+sortParam, nil))
+		var resp struct {
+			Assets []struct {
+				ID string `json:"id"`
+			} `json:"assets"`
+		}
+		_ = json.Unmarshal(r.Body.Bytes(), &resp)
+		ids := make([]string, len(resp.Assets))
+		for i, a := range resp.Assets {
+			ids[i] = a.ID
+		}
+		return ids
+	}
+
+	gotDesc := listOrder("custom_desc")
+	if len(gotDesc) != 3 || gotDesc[0] != "a3" || gotDesc[1] != "a1" || gotDesc[2] != "a2" {
+		t.Fatalf("custom_desc mismatch: got %v want [a3 a1 a2]", gotDesc)
+	}
+	gotAsc := listOrder("custom_asc")
+	if len(gotAsc) != 3 || gotAsc[0] != "a2" || gotAsc[1] != "a1" || gotAsc[2] != "a3" {
+		t.Fatalf("custom_asc mismatch: got %v want [a2 a1 a3]", gotAsc)
+	}
+}

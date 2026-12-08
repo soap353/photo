@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   CheckSquare,
@@ -15,6 +15,7 @@ import { Album, api, Asset } from '../api'
 import { OriginRect } from './Lightbox'
 import { MediaTile } from './MediaTile'
 import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
+import { useGridReorder } from '../hooks/useGridReorder'
 import { usePinchGalleryZoom } from '../hooks/usePinchGalleryZoom'
 import { clearVaultRamCache, enqueueRemoteSmallFiles } from '../utils/mediaCache'
 
@@ -263,6 +264,27 @@ export function AlbumsView({
     }
   }
 
+  const isCustomSort = filterParams?.sort === 'custom_desc' || filterParams?.sort === 'custom_asc'
+  const albumReorder = useGridReorder({
+    enabled: Boolean(activeAlbum) && isCustomSort && !selectMode,
+    assets: albumAssets,
+    gridRef: albumGridRef,
+    onCommitReorder: (fromIdx, toIdx) => {
+      if (!activeAlbum) return
+      const next = albumAssets.slice()
+      const [moved] = next.splice(fromIdx, 1)
+      if (!moved) return
+      next.splice(toIdx, 0, moved)
+      setAlbumAssets(next)
+      const beforeId = toIdx > 0 ? next[toIdx - 1].id : undefined
+      const afterId = toIdx < next.length - 1 ? next[toIdx + 1].id : undefined
+      const dir = filterParams?.sort === 'custom_asc' ? 'asc' : 'desc'
+      void api.reorderAlbumAssets(activeAlbum.id, { assetId: moved.id, beforeId, afterId, dir }).catch(() => {
+        onToast('Failed to save album custom order')
+      })
+    },
+  })
+
   if (activeAlbum) {
     return (
       <div className="space-y-5">
@@ -314,32 +336,89 @@ export function AlbumsView({
             </p>
           </div>
         ) : (
+          <>
           <div
             ref={albumGridRef}
-            className="justified-grid"
+            className="justified-grid select-none"
             style={{ ['--row-h' as string]: `${rowHeight}px` }}
           >
             {albumAssets.map((a, idx) => (
-              <MediaTile
-                key={a.id}
-                asset={a}
-                useSmallThumb={rowHeight <= 145}
-                compactOverlay={rowHeight < 110}
-                selectMode={selectMode}
-                selected={selectedIds.has(a.id)}
-                isVault={activeAlbum.isLocked}
-                onClick={(e) => {
-                  if (selectMode) {
-                    toggleSelect(a.id)
-                  } else {
-                    const r = e.currentTarget.getBoundingClientRect()
-                    onOpenAsset(albumAssets, idx, { left: r.left, top: r.top, width: r.width, height: r.height }, activeAlbum.isLocked)
+              <Fragment key={a.id}>
+                {albumReorder.activeDrag && albumReorder.partedSlot === idx && (
+                  <div
+                    className="justified-tile luma-drop-spacer"
+                    style={{ ['--ar' as string]: albumReorder.activeDrag.ar }}
+                  />
+                )}
+                <MediaTile
+                  asset={a}
+                  useSmallThumb={rowHeight <= 145}
+                  compactOverlay={rowHeight < 110}
+                  selectMode={selectMode}
+                  selected={selectedIds.has(a.id)}
+                  isVault={activeAlbum.isLocked}
+                  reorderIdx={isCustomSort && !selectMode ? idx : undefined}
+                  isPressing={albumReorder.pressingId === a.id}
+                  isDragging={albumReorder.activeDrag?.asset.id === a.id}
+                  isHiddenForPart={albumReorder.activeDrag?.asset.id === a.id && albumReorder.partedSlot !== null}
+                  onPointerDown={
+                    isCustomSort && !selectMode ? (e) => albumReorder.handleTilePointerDown(e, a, idx) : undefined
                   }
-                }}
-                onLongPress={() => {}}
-              />
+                  onClick={(e) => {
+                    if (albumReorder.didReorderDragRef.current) return
+                    if (selectMode) {
+                      toggleSelect(a.id)
+                    } else {
+                      const r = e.currentTarget.getBoundingClientRect()
+                      onOpenAsset(albumAssets, idx, { left: r.left, top: r.top, width: r.width, height: r.height }, activeAlbum.isLocked)
+                    }
+                  }}
+                  onLongPress={() => {}}
+                />
+              </Fragment>
             ))}
+            {albumReorder.activeDrag && albumReorder.partedSlot === albumAssets.length && (
+              <div
+                className="justified-tile luma-drop-spacer"
+                style={{ ['--ar' as string]: albumReorder.activeDrag.ar }}
+              />
+            )}
           </div>
+          {albumReorder.dropLine && (
+            <div
+              className="luma-drop-line"
+              style={{
+                left: `${albumReorder.dropLine.x}px`,
+                top: `${albumReorder.dropLine.y}px`,
+                height: `${albumReorder.dropLine.height}px`,
+              }}
+            />
+          )}
+          {albumReorder.activeDrag && (
+            <div
+              ref={albumReorder.ghostRef}
+              className="fixed top-0 left-0 z-[60] pointer-events-none overflow-hidden rounded-lg"
+              style={{
+                width: `${albumReorder.activeDrag.width}px`,
+                height: `${albumReorder.activeDrag.height}px`,
+                transform: `translate3d(${albumReorder.activeDrag.startX - albumReorder.activeDrag.offsetX}px, ${albumReorder.activeDrag.startY - albumReorder.activeDrag.offsetY}px, 0) scale(1.06)`,
+                transformOrigin: '50% 15%',
+                boxShadow: '0 22px 48px rgba(0, 0, 0, 0.55), 0 0 0 2px var(--accent)',
+                willChange: 'transform',
+              }}
+            >
+              {albumReorder.activeDrag.thumbSrc ? (
+                <img
+                  src={albumReorder.activeDrag.thumbSrc}
+                  alt={albumReorder.activeDrag.asset.origName}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-black/60" />
+              )}
+            </div>
+          )}
+          </>
         )}
 
         {/* Album Batch Action Bar */}
@@ -543,6 +622,12 @@ export function AlbumsView({
               required
               value={unlockPw}
               onChange={(e) => setUnlockPw(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void handleUnlock(e)
+                }
+              }}
               placeholder="Enter album password"
               className="glass-input w-full px-3.5 py-2.5 rounded-xl text-base sm:text-xs outline-none"
             />

@@ -57,6 +57,11 @@ interface Props {
   selectMode: boolean
   selected: boolean
   isVault?: boolean
+  reorderIdx?: number
+  isPressing?: boolean
+  isDragging?: boolean
+  isHiddenForPart?: boolean
+  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void
   onClick: (e: React.MouseEvent) => void
   onLongPress: () => void
 }
@@ -83,6 +88,11 @@ export const MediaTile = memo(function MediaTile({
   selectMode,
   selected,
   isVault = false,
+  reorderIdx,
+  isPressing = false,
+  isDragging = false,
+  isHiddenForPart = false,
+  onPointerDown,
   onClick,
   onLongPress,
 }: Props) {
@@ -161,9 +171,15 @@ export const MediaTile = memo(function MediaTile({
         setHoverReady(false)
         setVideoFallback(false)
       }}
-      className="justified-tile"
+      data-reorder-idx={reorderIdx !== undefined && !isHiddenForPart ? reorderIdx : undefined}
+      onPointerDown={onPointerDown}
+      onContextMenu={reorderIdx !== undefined ? (e) => e.preventDefault() : undefined}
+      className={`justified-tile ${isPressing ? 'luma-tile-pressing' : ''}`}
       style={{
         ['--ar' as string]: aspectRatio,
+        ...(isHiddenForPart ? { display: 'none' } : {}),
+        ...(isDragging && !isHiddenForPart ? { opacity: 0.2 } : {}),
+        ...(reorderIdx !== undefined ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none' } : {}),
         ...(selected ? { outline: '2.5px solid #ffffff', outlineOffset: '-2.5px', boxShadow: 'inset 0 0 0 4px rgba(0,0,0,0.65)' } : {}),
       }}
     >
@@ -175,8 +191,10 @@ export const MediaTile = memo(function MediaTile({
         <img
           src={thumbSrc}
           alt={asset.origName}
+          draggable={false}
           decoding="async"
           fetchPriority={isVisible ? 'high' : 'low'}
+          style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
           onLoad={() => {
             if (rawThumbUrl && !isVault) warmThumbCache(rawThumbUrl)
           }}

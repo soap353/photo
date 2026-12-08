@@ -279,8 +279,18 @@ type AssetDTO struct {
 
 const assetColsA = `a.id, a.sha256, a.kind, a.orig_name, a.mime, a.size_bytes, a.storage_path, a.thumb_path, a.sprite_path, a.live_video_id, a.width, a.height, a.duration_sec, a.taken_at, a.created_at, a.camera_model, a.exif_json, a.is_favorite, COALESCE(a.external_folder_id, '')`
 
-func orderByForSort(sort string) string {
+func orderByForSort(sort string, isAlbum bool) string {
 	switch sort {
+	case "custom_desc":
+		if isAlbum {
+			return "aa.custom_order DESC, a.batch_ts DESC, a.batch_seq ASC, a.rowid ASC"
+		}
+		return "a.custom_order DESC, a.batch_ts DESC, a.batch_seq ASC, a.rowid ASC"
+	case "custom_asc":
+		if isAlbum {
+			return "aa.custom_order ASC, a.batch_ts ASC, a.batch_seq DESC, a.rowid DESC"
+		}
+		return "a.custom_order ASC, a.batch_ts ASC, a.batch_seq DESC, a.rowid DESC"
 	case "taken_desc":
 		return "a.taken_at DESC, a.batch_ts DESC, a.batch_seq ASC"
 	case "taken_asc":
@@ -357,7 +367,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	if len(where) > 0 {
 		sqlQuery += " WHERE " + strings.Join(where, " AND ")
 	}
-	sqlQuery += " ORDER BY " + orderByForSort(q.Get("sort")) + " LIMIT ? OFFSET ?"
+	sqlQuery += " ORDER BY " + orderByForSort(q.Get("sort"), false) + " LIMIT ? OFFSET ?"
 	// Fetch limit+1 rows to determine hasMore without an extra COUNT(*) query
 	args = append(args, limit+1, offset)
 
@@ -1046,7 +1056,7 @@ func (s *Server) handleAlbumAssets(w http.ResponseWriter, r *http.Request) {
 		FROM assets a
 		JOIN album_assets aa ON aa.asset_id = a.id
 		WHERE `+strings.Join(where, " AND ")+`
-		ORDER BY `+orderByForSort(q.Get("sort")), args...)
+		ORDER BY `+orderByForSort(q.Get("sort"), true), args...)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

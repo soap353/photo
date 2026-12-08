@@ -131,11 +131,17 @@ func migrate(conn *sql.DB) error {
 		`ALTER TABLE assets ADD COLUMN deleted_at DATETIME`,
 		`ALTER TABLE assets ADD COLUMN batch_ts INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE assets ADD COLUMN batch_seq INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE assets ADD COLUMN custom_order REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE album_assets ADD COLUMN custom_order REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE albums ADD COLUMN vault_salt TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE albums ADD COLUMN pq_key_enc TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_deleted ON assets(deleted_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_batch ON assets(batch_ts DESC, batch_seq ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_custom ON assets(custom_order DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_album_assets_custom ON album_assets(album_id, custom_order DESC)`,
 		`UPDATE assets SET batch_ts = CAST(strftime('%s', created_at) AS INTEGER) * 1000, batch_seq = rowid WHERE batch_ts = 0`,
+		`UPDATE assets SET custom_order = (batch_ts * 10000.0) - batch_seq WHERE custom_order = 0`,
+		`UPDATE album_assets SET custom_order = COALESCE((SELECT (batch_ts * 10000.0) - batch_seq FROM assets WHERE assets.id = album_assets.asset_id), 0) WHERE custom_order = 0`,
 	}
 	for _, stmt := range alters {
 		_, _ = conn.Exec(stmt)

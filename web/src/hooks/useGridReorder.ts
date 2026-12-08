@@ -1,0 +1,343 @@
+import { useEffect, useRef, useState } from 'react'
+import { Asset } from '../api'
+
+export interface ActiveDrag {
+  asset: Asset
+  fromIndex: number
+  width: number
+  height: number
+  ar: number
+  thumbSrc: string | null
+  offsetX: number
+  offsetY: number
+  startX: number
+  startY: number
+}
+
+export interface DropLine {
+  x: number
+  y: number
+  height: number
+}
+
+interface Options {
+  enabled: boolean
+  assets: Asset[]
+  gridRef: React.RefObject<HTMLDivElement | null>
+  onCommitReorder: (fromIndex: number, toIndex: number) => void
+}
+
+/**
+ * Press-and-hold grid drag-and-drop reordering with:
+ * - Slight press-in animation before pickup (~110ms -> 310ms hold)
+ * - Lifted floating tile with intact thumbnail & procedural spring-pendulum swing
+ * - High-contrast pulsing vertical insertion line between grid tiles
+ * - >1000ms hover space-parting that reflows cleanly inside the CSS flex grid (zero off-screen overflow)
+ */
+export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Options) {
+  const [pressingId, setPressingId] = useState<string | null>(null)
+  const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null)
+  const [insertIdx, setInsertIdx] = useState<number | null>(null)
+  const [partedSlot, setPartedSlot] = useState<number | null>(null)
+  const [dropLine, setDropLine] = useState<DropLine | null>(null)
+
+  const ghostRef = useRef<HTMLDivElement | null>(null)
+  const assetsRef = useRef(assets)
+  assetsRef.current = assets
+  const onCommitRef = useRef(onCommitReorder)
+  onCommitRef.current = onCommitReorder
+
+  const pressTimer = useRef<number | null>(null)
+  const liftTimer = useRef<number | null>(null)
+  const partTimer = useRef<number | null>(null)
+  const didReorderDragRef = useRef(false)
+
+  const pendingRef = useRef<{
+    asset: Asset
+    index: number
+    pointerId: number
+    startX: number
+    startY: number
+    el: HTMLElement
+  } | null>(null)
+
+  const dragRef = useRef<ActiveDrag | null>(null)
+  const insertIdxRef = useRef<number | null>(null)
+  const partedSlotRef = useRef<number | null>(null)
+  const ptrRef = useRef({ x: 0, y: 0, lastX: 0, vx: 0 })
+  const swingRef = useRef({ angle: 0, vel: 0, raf: 0 as number | null })
+
+  function clearHoldTimers() {
+    if (pressTimer.current !== null) {
+      window.clearTimeout(pressTimer.current)
+      pressTimer.current = null
+    }
+    if (liftTimer.current !== null) {
+      window.clearTimeout(liftTimer.current)
+      liftTimer.current = null
+    }
+  }
+
+  function clearPartTimer() {
+    if (partTimer.current !== null) {
+      window.clearTimeout(partTimer.current)
+      partTimer.current = null
+    }
+  }
+
+  function stopSwingLoop() {
+    if (swingRef.current.raf) {
+      cancelAnimationFrame(swingRef.current.raf)
+      swingRef.current.raf = null
+    }
+  }
+
+  function computeSlot(clientX: number, clientY: number) {
+    const grid = gridRef.current
+    const drag = dragRef.current
+    if (!grid || !drag) return
+    const tiles = Array.from(grid.querySelectorAll<HTMLElement>('[data-reorder-idx]'))
+    if (tiles.length === 0) return
+
+    let bestDist = Infinity
+    let bestTileIdx = drag.fromIndex
+    let bestSide: 'left' | 'right' = 'left'
+    let bestRect: DOMRect | null = null
+
+    for (const el of tiles) {
+      const idx = Number(el.dataset.reorderIdx)
+      if (Number.isNaN(idx)) continue
+      const r = el.getBoundingClientRect()
+      if (r.width === 0 || r.height === 0) continue
+      const cx = r.left + r.width / 2
+      const cy = r.top + r.height / 2
+      // Weight vertical distance slightly higher so pointer stays on the intended row
+      const dist = Math.hypot(clientX - cx, (clientY - cy) * 1.45)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestTileIdx = idx
+        bestSide = clientX < cx ? 'left' : 'right'
+        bestRect = r
+      }
+    }
+
+    if (!bestRect) return
+    const nextIdx = bestSide === 'left' ? bestTileIdx : bestTileIdx + 1
+    const lineX = bestSide === 'left' ? Math.max(4, bestRect.left - 3) : Math.min(window.innerWidth - 6, bestRect.right + 1)
+    setDropLine({ x: lineX, y: bestRect.top + 3, height: Math.max(24, bestRect.height - 6) })
+
+    if (insertIdxRef.current !== nextIdx) {
+      insertIdxRef.current = nextIdx
+      setInsertIdx(nextIdx)
+      // Reset 1-second hover space-parting timer whenever target slot changes
+      clearPartTimer()
+      if (partedSlotRef.current !== null) {
+        partedSlotRef.current = null
+        setPartedSlot(null)
+      }
+      partTimer.current = window.setTimeout(() => {
+        partTimer.current = null
+        if (dragRef.current && insertIdxRef.current === nextIdx) {
+          partedSlotRef.current = nextIdx
+          setPartedSlot(nextIdx)
+        }
+      }, 1000)
+    }
+  }
+
+  function startSwingLoop() {
+    stopSwingLoop()
+    let lastT = performance.now()
+    const tick = (now: number) => {
+      const drag = dragRef.current
+      if (!drag) {
+        swingRef.current.raf = null
+        return
+      }
+      const dt = Math.min(0.032, Math.max(0.004, (now - lastT) / 1000))
+      lastT = now
+
+      // Subtle procedural pendulum tilt driven by horizontal drag velocity
+      const ptr = ptrRef.current
+      const targetAngle = Math.max(-13, Math.min(13, ptr.vx * 0.55))
+      ptr.vx *= Math.pow(0.84, dt * 60)
+
+      const s = swingRef.current
+      const acc = (targetAngle - s.angle) * 165 - s.vel * 14
+      s.vel += acc * dt
+      s.angle += s.vel * dt
+
+      const ghost = ghostRef.current
+      if (ghost) {
+        const gx = ptr.x - drag.offsetX
+        const gy = ptr.y - drag.offsetY
+        ghost.style.transform = `translate3d(${gx.toFixed(1)}px, ${gy.toFixed(1)}px, 0) scale(1.06) rotate(${s.angle.toFixed(2)}deg)`
+      }
+
+      // Gentle auto-scroll near top or bottom viewport edges while dragging
+      const edge = 72
+      if (ptr.y < edge) {
+        window.scrollBy(0, -Math.max(4, Math.round((edge - ptr.y) * 0.28)))
+      } else if (ptr.y > window.innerHeight - edge) {
+        window.scrollBy(0, Math.max(4, Math.round((ptr.y - (window.innerHeight - edge)) * 0.28)))
+      }
+
+      swingRef.current.raf = requestAnimationFrame(tick)
+    }
+    swingRef.current.raf = requestAnimationFrame(tick)
+  }
+
+  function finishDrag(commit: boolean) {
+    clearHoldTimers()
+    clearPartTimer()
+    stopSwingLoop()
+    pendingRef.current = null
+    setPressingId(null)
+
+    const drag = dragRef.current
+    const target = insertIdxRef.current
+    dragRef.current = null
+    insertIdxRef.current = null
+    partedSlotRef.current = null
+    setActiveDrag(null)
+    setInsertIdx(null)
+    setPartedSlot(null)
+    setDropLine(null)
+
+    if (commit && drag && target !== null) {
+      // Compute final index after removing fromIndex
+      let toIndex = target > drag.fromIndex ? target - 1 : target
+      toIndex = Math.max(0, Math.min(assetsRef.current.length - 1, toIndex))
+      if (toIndex !== drag.fromIndex) {
+        onCommitRef.current(drag.fromIndex, toIndex)
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!enabled) {
+      finishDrag(false)
+      return
+    }
+    const onPointerMove = (e: PointerEvent) => {
+      if (pendingRef.current && !dragRef.current) {
+        if (Math.hypot(e.clientX - pendingRef.current.startX, e.clientY - pendingRef.current.startY) > 9) {
+          clearHoldTimers()
+          pendingRef.current = null
+          setPressingId(null)
+        }
+        return
+      }
+      if (!dragRef.current) return
+      const dx = e.clientX - ptrRef.current.lastX
+      ptrRef.current.lastX = e.clientX
+      ptrRef.current.x = e.clientX
+      ptrRef.current.y = e.clientY
+      ptrRef.current.vx = ptrRef.current.vx * 0.55 + dx * 0.45
+      computeSlot(e.clientX, e.clientY)
+    }
+
+    const onPointerUp = () => {
+      if (dragRef.current) {
+        finishDrag(true)
+        // Suppress the trailing click event after a drag drop
+        window.setTimeout(() => {
+          didReorderDragRef.current = false
+        }, 60)
+      } else if (pendingRef.current) {
+        clearHoldTimers()
+        pendingRef.current = null
+        setPressingId(null)
+      }
+    }
+
+    const onTouchMovePrevent = (e: TouchEvent) => {
+      if (dragRef.current) e.preventDefault()
+    }
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true })
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
+    window.addEventListener('touchmove', onTouchMovePrevent, { passive: false })
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
+      window.removeEventListener('touchmove', onTouchMovePrevent)
+    }
+  }, [enabled])
+
+  useEffect(() => {
+    return () => {
+      clearHoldTimers()
+      clearPartTimer()
+      stopSwingLoop()
+    }
+  }, [])
+
+  function handleTilePointerDown(e: React.PointerEvent<HTMLElement>, asset: Asset, index: number) {
+    if (!enabled || e.button !== 0 || !e.isPrimary) return
+    const el = e.currentTarget
+    const startX = e.clientX
+    const startY = e.clientY
+    clearHoldTimers()
+    pendingRef.current = { asset, index, pointerId: e.pointerId, startX, startY, el }
+
+    // Phase 1: slight press-in animation (pushed into the screen)
+    pressTimer.current = window.setTimeout(() => {
+      pressTimer.current = null
+      if (pendingRef.current?.asset.id === asset.id) {
+        setPressingId(asset.id)
+      }
+    }, 110)
+
+    // Phase 2: lift up over all other items
+    liftTimer.current = window.setTimeout(() => {
+      liftTimer.current = null
+      const p = pendingRef.current
+      if (!p || p.asset.id !== asset.id) return
+      const rect = p.el.getBoundingClientRect()
+      const img = p.el.querySelector('img')
+      const thumbSrc = img?.currentSrc || img?.src || null
+      const ar = asset.width > 0 && asset.height > 0 ? Math.max(0.55, Math.min(2.6, asset.width / asset.height)) : 1.333
+      const drag: ActiveDrag = {
+        asset,
+        fromIndex: index,
+        width: rect.width,
+        height: rect.height,
+        ar,
+        thumbSrc,
+        offsetX: startX - rect.left,
+        offsetY: startY - rect.top,
+        startX,
+        startY,
+      }
+      didReorderDragRef.current = true
+      dragRef.current = drag
+      ptrRef.current = { x: startX, y: startY, lastX: startX, vx: 0 }
+      swingRef.current = { angle: 0, vel: 0, raf: null }
+      setPressingId(null)
+      setActiveDrag(drag)
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(14)
+        } catch {
+          // ignore
+        }
+      }
+      computeSlot(startX, startY)
+      startSwingLoop()
+    }, 310)
+  }
+
+  return {
+    pressingId,
+    activeDrag,
+    insertIdx,
+    partedSlot,
+    dropLine,
+    ghostRef,
+    didReorderDragRef,
+    handleTilePointerDown,
+  }
+}

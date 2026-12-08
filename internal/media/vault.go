@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -388,7 +389,8 @@ func DecryptVaultToFilePQ(srcPath, dstPath string, vk *VaultKey) error {
 	return nil
 }
 
-// VaultReader provides io.ReadSeekCloser over a chunked AES-256-GCM vault file (LUMAV1, LUMAV2, or LUMAV3 PQ).
+// VaultReader provides io.ReadSeekCloser over a chunked AES-256-GCM vault file (LUMAV1, LUMAV2, or LUMAV3 PQ)
+// with asynchronous 1-chunk read-ahead prefetching for smooth high-bitrate video streaming.
 type VaultReader struct {
 	f         *os.File
 	gcm       cipher.AEAD
@@ -402,6 +404,14 @@ type VaultReader struct {
 	curChunk  int64
 	encBuf    []byte
 	curPlain  []byte
+
+	// Async read-ahead state for chunk N+1
+	pfMu    sync.Mutex
+	pfDone  chan struct{}
+	pfIdx   int64
+	pfEnc   []byte
+	pfPlain []byte
+	pfErr   error
 }
 
 func OpenVaultReaderPQ(vaultPath string, vk *VaultKey) (*VaultReader, int64, error) {
@@ -472,6 +482,7 @@ func OpenVaultReaderPQ(vaultPath string, vk *VaultKey) (*VaultReader, int64, err
 		chunkSize: chunkSize,
 		origSize:  origSize,
 		curChunk:  -1,
+		pfIdx:     -1,
 	}
 	copy(vr.baseNonce[:], hdr[18:26])
 	return vr, origSize, nil
@@ -481,10 +492,7 @@ func OpenVaultReader(vaultPath string, key []byte) (*VaultReader, int64, error) 
 	return OpenVaultReaderPQ(vaultPath, &VaultKey{Classic: key})
 }
 
-func (vr *VaultReader) loadChunk(idx int64) error {
-	if vr.curChunk == idx {
-		return nil
-	}
+func (vr *VaultReader) decryptChunkInto(idx int64, encBuf, plainBuf []byte) ([]byte, []byte, error) {
 	plainLen := vr.chunkSize
 	isFinal := false
 	if (idx+1)*vr.chunkSize >= vr.origSize {
@@ -492,31 +500,91 @@ func (vr *VaultReader) loadChunk(idx int64) error {
 		isFinal = true
 	}
 	if plainLen <= 0 {
-		vr.curChunk = idx
-		vr.curPlain = nil
-		return io.EOF
+		return encBuf, nil, io.EOF
 	}
 	overhead := int64(vr.gcm.Overhead())
 	encLen := int(plainLen + overhead)
-	if cap(vr.encBuf) < encLen {
-		vr.encBuf = make([]byte, encLen)
+	if cap(encBuf) < encLen {
+		encBuf = make([]byte, encLen)
 	}
-	encSlice := vr.encBuf[:encLen]
+	encSlice := encBuf[:encLen]
 	encOff := vr.dataOff + idx*(vr.chunkSize+overhead)
 	if _, err := vr.f.ReadAt(encSlice, encOff); err != nil {
-		return err
+		return encBuf, nil, err
 	}
 	nonce := makeChunkNonce(vr.baseNonce[:], uint32(idx))
 	var aad []byte
 	if vr.useAAD {
 		aad = makeChunkAAD(vr.hdr[:], uint32(idx), isFinal)
 	}
-	plain, err := vr.gcm.Open(vr.curPlain[:0], nonce, encSlice, aad)
+	plain, err := vr.gcm.Open(plainBuf[:0], nonce, encSlice, aad)
 	if err != nil {
-		return fmt.Errorf("vault decrypt: %w", err)
+		return encBuf, nil, fmt.Errorf("vault decrypt: %w", err)
+	}
+	return encBuf, plain, nil
+}
+
+func (vr *VaultReader) waitPrefetch() {
+	vr.pfMu.Lock()
+	ch := vr.pfDone
+	vr.pfMu.Unlock()
+	if ch != nil {
+		<-ch
+	}
+}
+
+func (vr *VaultReader) startPrefetch(nextIdx int64) {
+	if nextIdx*vr.chunkSize >= vr.origSize {
+		return
+	}
+	vr.waitPrefetch()
+	ch := make(chan struct{})
+	vr.pfMu.Lock()
+	vr.pfIdx = nextIdx
+	vr.pfDone = ch
+	vr.pfErr = nil
+	vr.pfMu.Unlock()
+	go func() {
+		defer close(ch)
+		enc, plain, err := vr.decryptChunkInto(nextIdx, vr.pfEnc, vr.pfPlain)
+		vr.pfMu.Lock()
+		vr.pfEnc = enc
+		vr.pfPlain = plain
+		vr.pfErr = err
+		vr.pfMu.Unlock()
+	}()
+}
+
+func (vr *VaultReader) loadChunk(idx int64) error {
+	if vr.curChunk == idx {
+		return nil
+	}
+	// Check if chunk idx was already prefetched asynchronously
+	if vr.pfIdx == idx {
+		vr.waitPrefetch()
+		vr.pfMu.Lock()
+		err := vr.pfErr
+		if err == nil {
+			vr.curPlain, vr.pfPlain = vr.pfPlain, vr.curPlain
+			vr.curChunk = idx
+			vr.pfIdx = -1
+		}
+		vr.pfMu.Unlock()
+		if err == nil {
+			vr.startPrefetch(idx + 1)
+			return nil
+		}
+		return err
+	}
+
+	enc, plain, err := vr.decryptChunkInto(idx, vr.encBuf, vr.curPlain)
+	vr.encBuf = enc
+	if err != nil {
+		return err
 	}
 	vr.curChunk = idx
 	vr.curPlain = plain
+	vr.startPrefetch(idx + 1)
 	return nil
 }
 
@@ -559,6 +627,8 @@ func (vr *VaultReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (vr *VaultReader) Close() error {
+	vr.waitPrefetch()
 	clear(vr.curPlain)
+	clear(vr.pfPlain)
 	return vr.f.Close()
 }

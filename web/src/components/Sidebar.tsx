@@ -30,6 +30,38 @@ export type NavSection =
   | 'locked'
   | 'settings'
 
+export interface UploadFileItem {
+  id: string
+  name: string
+  size: number
+  pct: number
+  status: 'queued' | 'uploading' | 'done' | 'error'
+}
+
+export function CircularProgress({ pct, size = 18, stroke = 2.2 }: { pct: number; size?: number; stroke?: number }) {
+  const clamped = Math.max(0, Math.min(100, pct))
+  const r = (size - stroke) / 2
+  const c = 2 * Math.PI * r
+  const offset = c * (1 - clamped / 100)
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0 -rotate-90">
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--pill-active)" strokeWidth={stroke} />
+      <circle
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        fill="none"
+        stroke="var(--accent)"
+        strokeWidth={stroke}
+        strokeDasharray={c}
+        strokeDashoffset={offset}
+        strokeLinecap="round"
+        style={{ transition: 'stroke-dashoffset 140ms linear' }}
+      />
+    </svg>
+  )
+}
+
 interface Props {
   active: NavSection
   collapsed: boolean
@@ -39,6 +71,7 @@ interface Props {
   onSelectAlbum: (albumId: string) => void
   uploadPct: number | null
   uploadCount: number
+  uploadItems: UploadFileItem[]
   diskStats: DiskStats | null
   mobileOpen?: boolean
   onCloseMobile?: () => void
@@ -53,11 +86,13 @@ export function Sidebar({
   onSelectAlbum,
   uploadPct,
   uploadCount,
+  uploadItems,
   diskStats,
   mobileOpen = false,
   onCloseMobile,
 }: Props) {
   const [albumsOpen, setAlbumsOpen] = useState(true)
+  const [uploadsExpanded, setUploadsExpanded] = useState(false)
 
   const itemCls = (isActive: boolean) =>
     `w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition cursor-pointer ${
@@ -240,19 +275,44 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Docked Live Upload Tray at Bottom of Sidebar */}
+      {/* Docked Expandable Live Upload Tray at Bottom of Sidebar */}
       {uploadPct !== null && (
-        <div className="p-3 border-t text-xs space-y-1.5" style={{ borderColor: 'var(--line-color)' }}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-medium truncate">
-              <Upload className="w-3.5 h-3.5 shrink-0" />
-              {showLabels && <span>Uploading {uploadCount > 0 ? `(${uploadCount})` : ''}</span>}
+        <div className="border-t text-xs" style={{ borderColor: 'var(--line-color)' }}>
+          <button
+            type="button"
+            onClick={() => setUploadsExpanded((v) => !v)}
+            className="w-full p-3 flex items-center justify-between gap-2 hover:opacity-100 opacity-90 transition cursor-pointer"
+            title="Toggle per-file upload progress"
+          >
+            <span className="inline-flex items-center gap-2 font-medium truncate">
+              <CircularProgress pct={uploadPct} size={18} stroke={2.4} />
+              {showLabels && <span className="truncate">Uploading {uploadCount > 0 ? `(${uploadCount})` : ''}</span>}
             </span>
-            {showLabels && <span className="font-mono text-[11px]">{uploadPct}%</span>}
-          </div>
-          <div className="w-full h-1 rounded-full overflow-hidden" style={{ background: 'var(--pill-active)' }}>
-            <div className="h-full transition-all" style={{ width: `${uploadPct}%`, background: 'var(--accent)' }} />
-          </div>
+            {showLabels && (
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <span className="font-mono text-[11px]">{uploadPct}%</span>
+                {uploadsExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              </span>
+            )}
+          </button>
+          {showLabels && uploadsExpanded && uploadItems.length > 0 && (
+            <div className="px-3 pb-3 max-h-48 overflow-y-auto space-y-2 border-t pt-2" style={{ borderColor: 'var(--line-color)' }}>
+              {uploadItems.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 text-[11px]">
+                  <CircularProgress pct={item.pct} size={16} stroke={2.2} />
+                  <span className="truncate flex-1" title={item.name}>
+                    {item.name}
+                  </span>
+                  <span
+                    className="font-mono text-[10px] shrink-0"
+                    style={{ color: item.status === 'error' ? '#fb7185' : 'var(--text-secondary)' }}
+                  >
+                    {item.status === 'error' ? 'Err' : `${item.pct}%`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

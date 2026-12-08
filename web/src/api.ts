@@ -280,6 +280,10 @@ export const api = {
     req<{ ok: boolean }>(`/api/albums/${id}/assets`, { method: 'POST', body: JSON.stringify({ assetIds }) }),
   removeAlbumAsset: (id: string, assetId: string) =>
     req<{ ok: boolean }>(`/api/albums/${id}/assets/${assetId}`, { method: 'DELETE' }),
+  reorderAssets: (body: { assetId: string; beforeId?: string; afterId?: string; dir: 'asc' | 'desc' }) =>
+    req<{ ok: boolean }>('/api/assets/reorder', { method: 'POST', body: JSON.stringify(body) }),
+  reorderAlbumAssets: (albumId: string, body: { assetId: string; beforeId?: string; afterId?: string; dir: 'asc' | 'desc' }) =>
+    req<{ ok: boolean }>(`/api/albums/${albumId}/reorder`, { method: 'POST', body: JSON.stringify(body) }),
 
   listTags: () => req<{ tags: { name: string; count: number }[] }>('/api/tags'),
 

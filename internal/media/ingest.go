@@ -222,10 +222,11 @@ func (in *Ingestor) SaveUploadWithOptions(r io.Reader, origName string, opts Ing
 		batchTs = time.Now().UTC().UnixMilli()
 	}
 
+	customOrder := float64(batchTs)*10000.0 - float64(opts.BatchSeq)
 	_, err = in.db.Exec(`
-		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, width, height, duration_sec, taken_at, camera_model, exif_json, batch_ts, batch_seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, dbHash, kind, origName, mimeType, n, destPath, probeW, probeH, probeDur, takenAt, cameraModel, string(exifBytes), batchTs, opts.BatchSeq,
+		INSERT INTO assets(id, sha256, kind, orig_name, mime, size_bytes, storage_path, width, height, duration_sec, taken_at, camera_model, exif_json, batch_ts, batch_seq, custom_order)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, dbHash, kind, origName, mimeType, n, destPath, probeW, probeH, probeDur, takenAt, cameraModel, string(exifBytes), batchTs, opts.BatchSeq, customOrder,
 	)
 	if err != nil {
 		_ = os.Remove(destPath)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import {
   CheckSquare,
   ChevronDown,
@@ -26,13 +26,14 @@ import { AuthGate } from './components/AuthGate'
 import { Lightbox, OriginRect } from './components/Lightbox'
 import { enqueueRemoteSmallFiles, setRemotePreloadPaused } from './utils/mediaCache'
 import { useDragBoxSelect } from './hooks/useDragBoxSelect'
+import { useGridReorder } from './hooks/useGridReorder'
 import { usePinchGalleryZoom } from './hooks/usePinchGalleryZoom'
 import { AlbumsView } from './components/AlbumsView'
 import { FilesView } from './components/FilesView'
 import { SettingsPage } from './components/SettingsModal'
 import { PublicShareView } from './components/PublicShareView'
 import { MediaTile } from './components/MediaTile'
-import { NavSection, Sidebar } from './components/Sidebar'
+import { CircularProgress, NavSection, Sidebar, UploadFileItem } from './components/Sidebar'
 
 type Tab = 'photos' | 'albums' | 'files' | 'settings'
 
@@ -52,14 +53,17 @@ type SortOption =
   | 'taken_asc'
   | 'added_desc'
   | 'added_asc'
+  | 'custom_desc'
+  | 'custom_asc'
   | 'name_asc'
   | 'name_desc'
   | 'size_desc'
   | 'size_asc'
 
-const SORT_FIELDS: { key: 'taken' | 'added' | 'name' | 'size'; label: string; defaultDir: 'asc' | 'desc' }[] = [
+const SORT_FIELDS: { key: 'taken' | 'added' | 'custom' | 'name' | 'size'; label: string; defaultDir: 'asc' | 'desc' }[] = [
   { key: 'taken', label: 'Date Created', defaultDir: 'desc' },
   { key: 'added', label: 'Date Added', defaultDir: 'desc' },
+  { key: 'custom', label: 'Custom', defaultDir: 'desc' },
   { key: 'name', label: 'Filename', defaultDir: 'asc' },
   { key: 'size', label: 'File Size', defaultDir: 'desc' },
 ]
@@ -166,6 +170,8 @@ function LumaApp() {
   const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number; originRect?: OriginRect; isVault?: boolean } | null>(null)
   const [uploadPct, setUploadPct] = useState<number | null>(null)
   const [uploadCount, setUploadCount] = useState(0)
+  const [uploadItems, setUploadItems] = useState<UploadFileItem[]>([])
+  const [mobileUploadExpanded, setMobileUploadExpanded] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [toast, setToast] = useState('')
 
@@ -425,6 +431,15 @@ function LumaApp() {
     if (arr.length === 0) return
     setUploadCount(arr.length)
     setUploadPct(1)
+    setUploadItems(
+      arr.map((f, i) => ({
+        id: `${Date.now()}-${i}-${f.name}`,
+        name: f.name,
+        size: f.size,
+        pct: 0,
+        status: 'queued',
+      }))
+    )
     try {
       const configured = settings?.uploadConcurrency ?? 3
       const concurrency = Math.min(arr.length, configured === 0 ? 6 : Math.min(8, Math.max(1, configured)))
@@ -440,26 +455,39 @@ function LumaApp() {
         setUploadPct(Math.min(99, Math.max(1, Math.round((loaded / totalBytes) * 100))))
       }
 
+      const setFileProgress = (i: number, pct: number, status: UploadFileItem['status']) => {
+        setUploadItems((prev) => {
+          if (!prev[i] || (prev[i].pct === pct && prev[i].status === status)) return prev
+          const copy = prev.slice()
+          copy[i] = { ...copy[i], pct, status }
+          return copy
+        })
+      }
+
       const batchTs = Date.now()
       const worker = async () => {
         while (nextIdx < arr.length) {
           const idx = nextIdx++
           const file = arr[idx]
+          setFileProgress(idx, 1, 'uploading')
           try {
             const res = await api.uploadFiles(
               [file],
               albumId,
               (pct) => {
                 loadedPerFile[idx] = (pct / 100) * Math.max(1, file.size)
+                setFileProgress(idx, Math.min(99, Math.max(1, Math.round(pct))), 'uploading')
                 updateProgress()
               },
               { batchTs, batchSeq: idx }
             )
             loadedPerFile[idx] = Math.max(1, file.size)
+            setFileProgress(idx, 100, 'done')
             updateProgress()
             added += res.uploaded.filter((u) => !u.duplicate).length
             dupes += res.uploaded.filter((u) => u.duplicate).length
           } catch (err) {
+            setFileProgress(idx, 0, 'error')
             if (!firstErr) firstErr = err
           }
         }
@@ -480,6 +508,8 @@ function LumaApp() {
     } finally {
       setUploadPct(null)
       setUploadCount(0)
+      setUploadItems([])
+      setMobileUploadExpanded(false)
       uploadAlbumRef.current = undefined
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
@@ -638,6 +668,27 @@ function LumaApp() {
   function handleTouchEnd() {
     pinchStartDist.current = null
   }
+
+  const isCustomSort = sortBy === 'custom_desc' || sortBy === 'custom_asc'
+  const galleryReorder = useGridReorder({
+    enabled: tab === 'photos' && isCustomSort && !selectMode,
+    assets: mediaAssets,
+    gridRef,
+    onCommitReorder: (fromIdx, toIdx) => {
+      const next = mediaAssets.slice()
+      const [moved] = next.splice(fromIdx, 1)
+      if (!moved) return
+      next.splice(toIdx, 0, moved)
+      setMediaAssets(next)
+      const beforeId = toIdx > 0 ? next[toIdx - 1].id : undefined
+      const afterId = toIdx < next.length - 1 ? next[toIdx + 1].id : undefined
+      const dir = sortBy === 'custom_asc' ? 'asc' : 'desc'
+      void api.reorderAssets({ assetId: moved.id, beforeId, afterId, dir }).catch(() => {
+        showToast('Failed to save custom order')
+        void loadLibrary()
+      })
+    },
+  })
 
   if (!status) {
     return (
@@ -918,6 +969,7 @@ function LumaApp() {
           }}
           uploadPct={uploadPct}
           uploadCount={uploadCount}
+          uploadItems={uploadItems}
           diskStats={diskStats}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
@@ -1025,6 +1077,7 @@ function LumaApp() {
                     </div>
                   </div>
                 ) : (
+                  <>
                   <div
                     ref={gridRef}
                     onTouchStart={handleTouchStart}
@@ -1034,33 +1087,90 @@ function LumaApp() {
                     style={{ ['--row-h' as string]: `${clampedRowH}px` }}
                   >
                     {mediaAssets.map((a, idx) => (
-                      <MediaTile
-                        key={a.id}
-                        asset={a}
-                        useSmallThumb={useSmallThumb}
-                        compactOverlay={clampedRowH < 120}
-                        selectMode={selectMode}
-                        selected={selectedIds.has(a.id)}
-                        onLongPress={() => {
-                          setSelectMode(true)
-                          toggleTileSelect(idx, false)
-                        }}
-                        onClick={(e) => {
-                          if (selectMode || e.shiftKey) {
-                            if (!selectMode) setSelectMode(true)
-                            toggleTileSelect(idx, e.shiftKey)
-                          } else {
-                            const r = e.currentTarget.getBoundingClientRect()
-                            setLightbox({
-                              assets: mediaAssets,
-                              index: idx,
-                              originRect: { left: r.left, top: r.top, width: r.width, height: r.height },
-                            })
+                      <Fragment key={a.id}>
+                        {galleryReorder.activeDrag && galleryReorder.partedSlot === idx && (
+                          <div
+                            className="justified-tile luma-drop-spacer"
+                            style={{ ['--ar' as string]: galleryReorder.activeDrag.ar }}
+                          />
+                        )}
+                        <MediaTile
+                          asset={a}
+                          useSmallThumb={useSmallThumb}
+                          compactOverlay={clampedRowH < 120}
+                          selectMode={selectMode}
+                          selected={selectedIds.has(a.id)}
+                          reorderIdx={isCustomSort && !selectMode ? idx : undefined}
+                          isPressing={galleryReorder.pressingId === a.id}
+                          isDragging={galleryReorder.activeDrag?.asset.id === a.id}
+                          isHiddenForPart={galleryReorder.activeDrag?.asset.id === a.id && galleryReorder.partedSlot !== null}
+                          onPointerDown={
+                            isCustomSort && !selectMode ? (e) => galleryReorder.handleTilePointerDown(e, a, idx) : undefined
                           }
-                        }}
-                      />
+                          onLongPress={() => {
+                            if (isCustomSort) return
+                            setSelectMode(true)
+                            toggleTileSelect(idx, false)
+                          }}
+                          onClick={(e) => {
+                            if (galleryReorder.didReorderDragRef.current) return
+                            if (selectMode || e.shiftKey) {
+                              if (!selectMode) setSelectMode(true)
+                              toggleTileSelect(idx, e.shiftKey)
+                            } else {
+                              const r = e.currentTarget.getBoundingClientRect()
+                              setLightbox({
+                                assets: mediaAssets,
+                                index: idx,
+                                originRect: { left: r.left, top: r.top, width: r.width, height: r.height },
+                              })
+                            }
+                          }}
+                        />
+                      </Fragment>
                     ))}
+                    {galleryReorder.activeDrag && galleryReorder.partedSlot === mediaAssets.length && (
+                      <div
+                        className="justified-tile luma-drop-spacer"
+                        style={{ ['--ar' as string]: galleryReorder.activeDrag.ar }}
+                      />
+                    )}
                   </div>
+                  {galleryReorder.dropLine && (
+                    <div
+                      className="luma-drop-line"
+                      style={{
+                        left: `${galleryReorder.dropLine.x}px`,
+                        top: `${galleryReorder.dropLine.y}px`,
+                        height: `${galleryReorder.dropLine.height}px`,
+                      }}
+                    />
+                  )}
+                  {galleryReorder.activeDrag && (
+                    <div
+                      ref={galleryReorder.ghostRef}
+                      className="fixed top-0 left-0 z-[60] pointer-events-none overflow-hidden rounded-lg"
+                      style={{
+                        width: `${galleryReorder.activeDrag.width}px`,
+                        height: `${galleryReorder.activeDrag.height}px`,
+                        transform: `translate3d(${galleryReorder.activeDrag.startX - galleryReorder.activeDrag.offsetX}px, ${galleryReorder.activeDrag.startY - galleryReorder.activeDrag.offsetY}px, 0) scale(1.06)`,
+                        transformOrigin: '50% 15%',
+                        boxShadow: '0 22px 48px rgba(0, 0, 0, 0.55), 0 0 0 2px var(--accent)',
+                        willChange: 'transform',
+                      }}
+                    >
+                      {galleryReorder.activeDrag.thumbSrc ? (
+                        <img
+                          src={galleryReorder.activeDrag.thumbSrc}
+                          alt={galleryReorder.activeDrag.asset.origName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-black/60" />
+                      )}
+                    </div>
+                  )}
+                  </>
                 )}
 
                 {hasMore && (
@@ -1219,14 +1329,36 @@ function LumaApp() {
         </div>
       )}
 
-      {/* Mobile-only Upload Progress Pill (Desktop uses docked Sidebar Upload Tray) */}
+      {/* Mobile-only Expandable Upload Progress Pill (Desktop uses docked Sidebar Upload Tray) */}
       {uploadPct !== null && (
-        <div className="sm:hidden fixed bottom-20 left-1/2 -translate-x-1/2 z-40 glass-strong rounded-lg px-4 py-2.5 flex items-center gap-3 text-xs">
-          <span>Uploading...</span>
-          <div className="w-28 h-1.5 overflow-hidden" style={{ background: 'var(--pill-active)' }}>
-            <div className="h-full transition-all" style={{ width: `${uploadPct}%`, background: 'var(--accent)' }} />
-          </div>
-          <span className="font-mono">{uploadPct}%</span>
+        <div className="sm:hidden fixed bottom-20 left-1/2 -translate-x-1/2 z-40 glass-strong rounded-2xl w-[min(92vw,20rem)] text-xs overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setMobileUploadExpanded((v) => !v)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 font-medium">
+              <CircularProgress pct={uploadPct} size={18} stroke={2.4} />
+              <span>Uploading {uploadCount > 0 ? `(${uploadCount})` : ''}</span>
+            </span>
+            <span className="font-mono text-[11px]">{uploadPct}% {mobileUploadExpanded ? '▾' : '▸'}</span>
+          </button>
+          {mobileUploadExpanded && uploadItems.length > 0 && (
+            <div className="px-4 pb-3 pt-2 max-h-48 overflow-y-auto space-y-2 border-t" style={{ borderColor: 'var(--line-color)' }}>
+              {uploadItems.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 text-[11px]">
+                  <CircularProgress pct={item.pct} size={16} stroke={2.2} />
+                  <span className="truncate flex-1">{item.name}</span>
+                  <span
+                    className="font-mono text-[10px] shrink-0"
+                    style={{ color: item.status === 'error' ? '#fb7185' : 'var(--text-secondary)' }}
+                  >
+                    {item.status === 'error' ? 'Err' : `${item.pct}%`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

@@ -75,6 +75,12 @@ export function Lightbox({
   const [slideshowShuffle, setSlideshowShuffle] = useState(false)
   const visitedSlidesRef = useRef<Set<number>>(new Set())
   const [videoFallback, setVideoFallback] = useState(false)
+  const [videoQuality, setVideoQuality] = useState<'original' | '1080p' | '720p'>(() => {
+    const saved = localStorage.getItem('luma-video-quality')
+    return saved === '1080p' || saved === '720p' ? saved : 'original'
+  })
+  const videoStallTimer = useRef<number | null>(null)
+  const stallHintShownRef = useRef<string | null>(null)
   const [videoReady, setVideoReady] = useState(false)
   const [imgFallback, setImgFallback] = useState(false)
   const [loadedAssetId, setLoadedAssetId] = useState<string | null>(null)
@@ -478,6 +484,10 @@ export function Lightbox({
     wheelRawZoomRef.current = 1
     setPlayLive(false)
     setMode360(Boolean(assets[index]?.is360))
+    if (videoStallTimer.current !== null) {
+      window.clearTimeout(videoStallTimer.current)
+      videoStallTimer.current = null
+    }
     setVideoFallback(false)
     setVideoReady(false)
     setImgFallback(false)
@@ -543,6 +553,7 @@ export function Lightbox({
       if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current)
       if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current)
       if (springClearTimer.current !== null) window.clearTimeout(springClearTimer.current)
+      if (videoStallTimer.current !== null) window.clearTimeout(videoStallTimer.current)
     }
   }, [])
 
@@ -591,14 +602,13 @@ export function Lightbox({
     const prevZoom = zoomRef.current
     wheelRawZoomRef.current = Math.min(28, Math.max(-4, Number((wheelRawZoomRef.current + delta).toFixed(3))))
     const next = Number(elasticZoom(wheelRawZoomRef.current).toFixed(3))
+    const scaleRatio = prevZoom > 0 ? next / prevZoom : 1
+    const scaledPanX = panRef.current.x * scaleRatio
+    const scaledPanY = panRef.current.y * scaleRatio
     if (next < 1) {
-      if (prevZoom > 1.01) {
-        wheelRawZoomRef.current = 1
-        applyImgTransform(1, 0, 0, true)
-        syncZoomPanState()
-        return
-      }
-      applyImgTransform(next, 0, 0, false)
+      // Keep the current off-center pan smoothly proportional while pulling below 1.0x;
+      // only glide back to centered (0, 0) during the release spring-back.
+      applyImgTransform(next, scaledPanX, scaledPanY, false)
       wheelSnapTimer.current = window.setTimeout(() => {
         wheelSnapTimer.current = null
         wheelRawZoomRef.current = 1
@@ -619,7 +629,7 @@ export function Lightbox({
       applyImgTransform(1, 0, 0, true)
       syncZoomPanState()
     } else {
-      applyImgTransform(next, panRef.current.x, panRef.current.y, true)
+      applyImgTransform(next, scaledPanX, scaledPanY, true)
       syncZoomPanState()
     }
   }
@@ -804,7 +814,9 @@ export function Lightbox({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col"
+      className="fixed inset-0 z-50 flex flex-col select-none"
+      style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
+      onContextMenu={(e) => e.preventDefault()}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -865,22 +877,13 @@ export function Lightbox({
           const orig = pinchOrigin.current
           const rawZoom = orig.zoom * (dist / orig.dist)
           const nextZoom = elasticZoom(rawZoom)
-          if (nextZoom < 1) {
-            const t = Math.max(0, (nextZoom - 0.52) / 0.48)
-            const nextPanX = orig.panX * t * 0.35 + (midX - orig.midX) * 0.35
-            const nextPanY = orig.panY * t * 0.35 + (midY - orig.midY) * 0.35
-            applyImgTransform(nextZoom, nextPanX, nextPanY, false)
-          } else if (nextZoom <= 1.01) {
-            applyImgTransform(1, 0, 0, false)
-          } else {
-            const scaleFactor = nextZoom / orig.zoom
-            const relX = orig.midX - orig.cx
-            const relY = orig.midY - orig.cy
-            const nextPanX = orig.panX * scaleFactor + relX * (1 - scaleFactor) + (midX - orig.midX)
-            const nextPanY = orig.panY * scaleFactor + relY * (1 - scaleFactor) + (midY - orig.midY)
-            applyImgTransform(nextZoom, nextPanX, nextPanY, false)
-            if (!uiHidden) setUiHidden(true)
-          }
+          const scaleFactor = nextZoom / orig.zoom
+          const relX = orig.midX - orig.cx
+          const relY = orig.midY - orig.cy
+          const nextPanX = orig.panX * scaleFactor + relX * (1 - scaleFactor) + (midX - orig.midX)
+          const nextPanY = orig.panY * scaleFactor + relY * (1 - scaleFactor) + (midY - orig.midY)
+          applyImgTransform(nextZoom, nextPanX, nextPanY, false)
+          if (nextZoom > 1.02 && !uiHidden) setUiHidden(true)
           return
         }
         if (e.touches.length === 1 && zoomRef.current > 1 && touchPanOrigin.current) {
@@ -922,7 +925,7 @@ export function Lightbox({
         if (pinchOrigin.current) {
           if (e.touches.length < 2) {
             pinchOrigin.current = null
-            if (zoomRef.current < 1) {
+            if (zoomRef.current <= 1.01) {
               wheelRawZoomRef.current = 1
               applyImgTransform(1, 0, 0, 'spring')
             } else if (zoomRef.current > MAX_ZOOM) {
@@ -1001,6 +1004,21 @@ export function Lightbox({
           <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-secondary)' }}>
             {asset.dateGroup}
           </span>
+          {asset.kind === 'video' && !mode360 && (
+            <button
+              onClick={() => {
+                const next = videoQuality === 'original' ? '1080p' : videoQuality === '1080p' ? '720p' : 'original'
+                setVideoQuality(next)
+                setVideoFallback(false)
+                localStorage.setItem('luma-video-quality', next)
+                onToast(`Video quality: ${next === 'original' ? 'Original' : next}`)
+              }}
+              title="Cycle video streaming quality (Original / 1080p / 720p)"
+              className={`btn-plain text-[11px] font-mono shrink-0 ${videoQuality !== 'original' ? 'btn-accent' : ''}`}
+            >
+              {videoQuality === 'original' ? 'Orig' : videoQuality}
+            </button>
+          )}
           {zoom > 1 && (
             <button
               onClick={() => {
@@ -1312,12 +1330,34 @@ export function Lightbox({
                         )}
                         <video
                           ref={activeVideoRef}
-                          key={`${slideAsset.id}-${videoFallback ? 'stream' : 'raw'}`}
-                          src={videoFallback ? `/api/assets/${slideAsset.id}/stream` : currentFileUrl || `/api/assets/${slideAsset.id}/file`}
+                          key={`${slideAsset.id}-${videoFallback ? 'fb' : videoQuality}`}
+                          src={
+                            videoQuality !== 'original'
+                              ? `/api/assets/${slideAsset.id}/stream?q=${videoQuality}`
+                              : videoFallback
+                                ? `/api/assets/${slideAsset.id}/stream`
+                                : currentFileUrl || `/api/assets/${slideAsset.id}/file`
+                          }
                           preload="auto"
                           controls
                           autoPlay
                           playsInline
+                          onWaiting={() => {
+                            if (videoQuality !== 'original' || stallHintShownRef.current === slideAsset.id) return
+                            if (slideAsset.width < 1920 && slideAsset.sizeBytes < 25 * 1024 * 1024) return
+                            if (videoStallTimer.current !== null) window.clearTimeout(videoStallTimer.current)
+                            videoStallTimer.current = window.setTimeout(() => {
+                              videoStallTimer.current = null
+                              stallHintShownRef.current = slideAsset.id
+                              onToast('Slow stream? Tap "Orig" → "1080p" for faster HW-transcoded playback')
+                            }, 3500)
+                          }}
+                          onPlaying={() => {
+                            if (videoStallTimer.current !== null) {
+                              window.clearTimeout(videoStallTimer.current)
+                              videoStallTimer.current = null
+                            }
+                          }}
                           onClick={(e) => {
                             if (didDrag.current) return
                             const rect = e.currentTarget.getBoundingClientRect()
@@ -1445,6 +1485,8 @@ export function Lightbox({
                         }
                         alt={slideAsset.origName}
                         draggable={false}
+                        onDragStart={(e) => e.preventDefault()}
+                        onContextMenu={(e) => e.preventDefault()}
                         decoding={Math.abs(offset) <= 1 ? 'sync' : 'async'}
                         fetchPriority={isCurrent ? 'high' : Math.abs(offset) === 1 ? 'high' : 'low'}
                         onLoad={() => {
@@ -1472,6 +1514,9 @@ export function Lightbox({
                                 transform: zoom !== 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
                                 cursor: zoom > 1 ? 'grab' : 'pointer',
                                 opacity: imgLoaded || imgFallback || !currentThumbUrl ? 1 : 0,
+                                WebkitTouchCallout: 'none',
+                                WebkitUserSelect: 'none',
+                                touchAction: 'none',
                                 transition:
                                   dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                                     ? 'none'
@@ -1479,7 +1524,7 @@ export function Lightbox({
                                       ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
                                       : 'transform 140ms ease-out',
                               }
-                            : { cursor: 'pointer' }
+                            : { cursor: 'pointer', WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }
                         }
                       />
                       {isCurrent && slideAsset.liveVideoId && (

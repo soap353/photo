@@ -30,6 +30,8 @@ func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/assets/{id}/track/{idx}", s.requireAuth(s.handleServeVideoTrack))
 	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
 	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
+	mux.HandleFunc("POST /api/assets/reorder", s.requireAuth(s.handleReorderAssets))
+	mux.HandleFunc("POST /api/albums/{id}/reorder", s.requireAuth(s.handleReorderAlbumAssets))
 
 	mux.HandleFunc("GET /api/memories", s.requireAuth(s.handleMemories))
 	mux.HandleFunc("GET /api/cleanup", s.requireAuth(s.handleCleanup))
@@ -91,6 +93,18 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trackParam := r.URL.Query().Get("track")
+	quality := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	var maxHeight int
+	var maxRate, bufSize string
+	switch quality {
+	case "720p":
+		maxHeight = 720
+		maxRate, bufSize = "3500k", "7M"
+	case "1080p":
+		maxHeight = 1080
+		maxRate, bufSize = "8M", "16M"
+	}
+
 	enc := s.thumbs.HWEncoder()
 	args := []string{"-loglevel", "error"}
 	if enc == "h264_vaapi" {
@@ -102,24 +116,54 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 			args = append(args, "-map", fmt.Sprintf("0:v:%d", idx), "-an")
 		}
 	}
+	scaleFilter := ""
+	if maxHeight > 0 {
+		scaleFilter = fmt.Sprintf("scale=-2:min(%d\\,ih)", maxHeight)
+	}
 	switch enc {
 	case "h264_nvenc":
-		args = append(args, "-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", "23", "-pix_fmt", "yuv420p")
+		if scaleFilter != "" {
+			args = append(args, "-vf", scaleFilter)
+		}
+		args = append(args, "-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr", "-cq", "24", "-pix_fmt", "yuv420p")
 	case "h264_qsv":
-		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23", "-pix_fmt", "nv12")
+		if scaleFilter != "" {
+			args = append(args, "-vf", scaleFilter)
+		}
+		args = append(args, "-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "24", "-pix_fmt", "nv12")
 	case "h264_amf":
+		if scaleFilter != "" {
+			args = append(args, "-vf", scaleFilter)
+		}
 		args = append(args, "-c:v", "h264_amf", "-quality", "speed", "-pix_fmt", "yuv420p")
 	case "h264_videotoolbox":
+		if scaleFilter != "" {
+			args = append(args, "-vf", scaleFilter)
+		}
 		args = append(args, "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p")
 	case "h264_vaapi":
-		args = append(args, "-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "23")
+		vf := "format=nv12,hwupload"
+		if scaleFilter != "" {
+			vf = scaleFilter + "," + vf
+		}
+		args = append(args, "-vf", vf, "-c:v", "h264_vaapi", "-qp", "24")
 	case "h264_v4l2m2m":
+		if scaleFilter != "" {
+			args = append(args, "-vf", scaleFilter)
+		}
 		args = append(args, "-c:v", "h264_v4l2m2m", "-b:v", "6M", "-pix_fmt", "yuv420p")
 	default:
-		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p")
+		if scaleFilter != "" {
+			args = append(args, "-vf", scaleFilter)
+		}
+		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "24", "-pix_fmt", "yuv420p")
 	}
+	if maxRate != "" {
+		args = append(args, "-maxrate", maxRate, "-bufsize", bufSize)
+	}
+	args = append(args, "-g", "48")
 	if trackParam == "" {
-		args = append(args, "-c:a", "aac")
+		args = append(args, "-c:a", "aac", "-b:a", "128k")
 	}
 	args = append(args,
 		"-movflags", "frag_keyframe+empty_moov+default_base_moof",
@@ -1119,4 +1163,150 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 			s.onControl("shutdown")
 		}()
 	}
+}
+
+type reorderReq struct {
+	AssetID  string `json:"assetId"`
+	BeforeID string `json:"beforeId"`
+	AfterID  string `json:"afterId"`
+	Dir      string `json:"dir"` // "desc" (default) | "asc"
+}
+
+func (s *Server) handleReorderAssets(w http.ResponseWriter, r *http.Request) {
+	var req reorderReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AssetID == "" {
+		writeErr(w, http.StatusBadRequest, "invalid reorder request")
+		return
+	}
+	if err := s.applyCustomReorder("", req); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleReorderAlbumAssets(w http.ResponseWriter, r *http.Request) {
+	albumID := r.PathValue("id")
+	var pwHash string
+	if err := s.db.QueryRow(`SELECT password_hash FROM albums WHERE id = ?`, albumID).Scan(&pwHash); err != nil {
+		writeErr(w, http.StatusNotFound, "album not found")
+		return
+	}
+	if pwHash != "" && !s.auth.UnlockedAlbums(r)[albumID] {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	var req reorderReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AssetID == "" {
+		writeErr(w, http.StatusBadRequest, "invalid reorder request")
+		return
+	}
+	if err := s.applyCustomReorder(albumID, req); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) applyCustomReorder(albumID string, req reorderReq) error {
+	// Ensure album_assets rows have initialized custom_order before midpoint calculation
+	if albumID != "" {
+		_, _ = s.db.Exec(`
+			UPDATE album_assets
+			SET custom_order = COALESCE((SELECT (batch_ts * 10000.0) - batch_seq FROM assets WHERE assets.id = album_assets.asset_id), 0)
+			WHERE album_id = ? AND custom_order = 0`, albumID)
+	}
+	getOrder := func(assetID string) (float64, bool) {
+		if assetID == "" {
+			return 0, false
+		}
+		var v float64
+		var err error
+		if albumID != "" {
+			err = s.db.QueryRow(`SELECT custom_order FROM album_assets WHERE album_id = ? AND asset_id = ?`, albumID, assetID).Scan(&v)
+		} else {
+			err = s.db.QueryRow(`SELECT custom_order FROM assets WHERE id = ?`, assetID).Scan(&v)
+		}
+		return v, err == nil
+	}
+
+	rebalance := func() {
+		var rows *sql.Rows
+		var err error
+		if albumID != "" {
+			rows, err = s.db.Query(`
+				SELECT aa.asset_id FROM album_assets aa
+				JOIN assets a ON a.id = aa.asset_id
+				WHERE aa.album_id = ?
+				ORDER BY aa.custom_order ASC, a.batch_ts ASC, a.batch_seq DESC`, albumID)
+		} else {
+			rows, err = s.db.Query(`
+				SELECT id FROM assets WHERE deleted_at IS NULL
+				ORDER BY custom_order ASC, batch_ts ASC, batch_seq DESC`)
+		}
+		if err != nil {
+			return
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		tx, err := s.db.Begin()
+		if err != nil {
+			return
+		}
+		for i, id := range ids {
+			ord := float64(i+1) * 10000.0
+			if albumID != "" {
+				_, _ = tx.Exec(`UPDATE album_assets SET custom_order = ? WHERE album_id = ? AND asset_id = ?`, ord, albumID, id)
+			} else {
+				_, _ = tx.Exec(`UPDATE assets SET custom_order = ? WHERE id = ?`, ord, id)
+			}
+		}
+		_ = tx.Commit()
+	}
+
+	bVal, hasB := getOrder(req.BeforeID)
+	aVal, hasA := getOrder(req.AfterID)
+	if hasB && hasA && math.Abs(bVal-aVal) < 1e-6 {
+		rebalance()
+		bVal, hasB = getOrder(req.BeforeID)
+		aVal, hasA = getOrder(req.AfterID)
+	}
+
+	desc := req.Dir != "asc"
+	var newOrder float64
+	switch {
+	case hasB && hasA:
+		newOrder = (bVal + aVal) / 2.0
+	case hasA && !hasB:
+		// Placed at the very start of the current sorted list
+		if desc {
+			newOrder = aVal + 10000.0
+		} else {
+			newOrder = aVal - 10000.0
+		}
+	case hasB && !hasA:
+		// Placed at the very end of the current sorted list
+		if desc {
+			newOrder = bVal - 10000.0
+		} else {
+			newOrder = bVal + 10000.0
+		}
+	default:
+		return nil
+	}
+
+	if albumID != "" {
+		_, err := s.db.Exec(`UPDATE album_assets SET custom_order = ? WHERE album_id = ? AND asset_id = ?`, newOrder, albumID, req.AssetID)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE assets SET custom_order = ? WHERE id = ?`, newOrder, req.AssetID)
+	return err
 }
