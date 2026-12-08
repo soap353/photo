@@ -9,11 +9,14 @@ import {
   Globe,
   Heart,
   Info,
+  Maximize2,
   Pause,
   Play,
   Shuffle,
   Tag,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react'
 import { Album, api, Asset, formatBytes, formatDuration, onFirstVideoFrame } from '../api'
@@ -89,6 +92,11 @@ export function Lightbox({
   const stallTimesRef = useRef<number[]>([])
   const resumeTimeRef = useRef<number>(0)
   const [videoReady, setVideoReady] = useState(false)
+  const [vidPlaying, setVidPlaying] = useState(false)
+  const [vidTime, setVidTime] = useState(0)
+  const [vidDuration, setVidDuration] = useState(0)
+  const [vidMuted, setVidMuted] = useState(false)
+  const [vidBufferedPct, setVidBufferedPct] = useState(0)
   const [imgFallback, setImgFallback] = useState(false)
   const [loadedAssetId, setLoadedAssetId] = useState<string | null>(null)
   const imgLoaded = Boolean(asset && loadedAssetId === asset.id)
@@ -313,7 +321,8 @@ export function Lightbox({
       }, 290)
     }
     const tr = z !== 1 ? `translate(${x}px, ${y}px) scale(${z})` : 'none'
-    const trVideo = z !== 1 ? `translate3d(${x}px, ${y}px, 0) scale(${z})` : 'none'
+    // Always keep translate3d + permanent GPU layer on video container so Chromium/Safari never tear down the HW video surface
+    const trVideo = `translate3d(${x}px, ${y}px, 0) scale(${z})`
     const trans =
       animate === 'spring'
         ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
@@ -330,7 +339,6 @@ export function Lightbox({
     if (vb) {
       vb.style.transition = trans
       vb.style.transform = trVideo
-      vb.style.willChange = z !== 1 ? 'transform' : ''
     }
   }
 
@@ -487,8 +495,10 @@ export function Lightbox({
   useEffect(() => {
     if (zoom > 1) {
       setUiHidden(true)
+    } else if (!slideshow) {
+      setUiHidden(false)
     }
-  }, [zoom])
+  }, [zoom, slideshow])
 
   useEffect(() => {
     stopPanCoast()
@@ -508,6 +518,10 @@ export function Lightbox({
     setVideoQuality('original')
     setVideoFallback(false)
     setVideoReady(false)
+    setVidPlaying(false)
+    setVidTime(0)
+    setVidDuration(assets[index]?.durationSec || 0)
+    setVidBufferedPct(0)
     setImgFallback(false)
     applyImgTransform(1, 0, 0, false)
     setZoom(1)
@@ -689,6 +703,14 @@ export function Lightbox({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === ' ') {
+        const v = activeVideoRef.current
+        if (v && asset?.kind === 'video' && (e.target as HTMLElement)?.tagName !== 'INPUT') {
+          e.preventDefault()
+          if (v.paused) void v.play().catch(() => {})
+          else v.pause()
+        }
+      }
       if (e.key === 'Escape') onClose()
       if (e.key === 'ArrowRight') {
         const cur = flushPendingAnimation()
@@ -791,12 +813,6 @@ export function Lightbox({
       e.preventDefault()
       dragOrigin.current = { x: e.clientX, y: e.clientY, panX: panRef.current.x, panY: panRef.current.y }
       return
-    }
-    const targetEl = e.target as HTMLElement
-    if (targetEl.tagName === 'VIDEO') {
-      // Keep native video controls bar (bottom 56px) interactive, but allow swiping anywhere else on the video!
-      const vRect = targetEl.getBoundingClientRect()
-      if (e.clientY >= vRect.bottom - 56) return
     }
     swipeOrigin.current = { x: e.clientX, y: e.clientY, axis: null, active: true }
   }
@@ -1378,7 +1394,7 @@ export function Lightbox({
               transform: flyStyle
                 ? flyStyle.transform
                 : zoom > 1
-                  ? 'none'
+                  ? 'translate3d(0px, 0px, 0)'
                   : dismissDy !== 0 || dismissAnim
                     ? `translate3d(0, ${dismissDy}px, 0) scale(${dismissScale})`
                     : `translate3d(${swipeDx}px, 0, 0)`,
@@ -1456,14 +1472,15 @@ export function Lightbox({
                         ref={activeVideoBoxRef}
                         className="relative w-full h-full flex items-center justify-center"
                         style={{
-                          transform: zoom !== 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : 'none',
-                          cursor: zoom > 1 ? 'grab' : undefined,
+                          transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                          willChange: 'transform',
+                          cursor: zoom > 1 ? 'grab' : 'pointer',
                           transition:
                             dragOrigin.current || pinchOrigin.current || touchPanOrigin.current || panCoastRaf.current !== null
                               ? 'none'
                               : springingRef.current
                                 ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
-                                : 'transform 140ms ease-out',
+                                : 'none',
                         }}
                         onClick={(e) => {
                           if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
@@ -1489,12 +1506,27 @@ export function Lightbox({
                                 : currentFileUrl || `/api/assets/${slideAsset.id}/file`
                           }
                           preload="auto"
-                          controls
                           autoPlay
                           playsInline
+                          muted={vidMuted}
                           onLoadedData={() => setVideoReady(true)}
                           onCanPlay={() => setVideoReady(true)}
+                          onPlay={() => setVidPlaying(true)}
+                          onPause={() => setVidPlaying(false)}
+                          onVolumeChange={(e) => setVidMuted(e.currentTarget.muted)}
+                          onDurationChange={(e) => {
+                            if (Number.isFinite(e.currentTarget.duration)) setVidDuration(e.currentTarget.duration)
+                          }}
+                          onTimeUpdate={(e) => setVidTime(e.currentTarget.currentTime)}
+                          onProgress={(e) => {
+                            const v = e.currentTarget
+                            if (v.duration > 0 && v.buffered.length > 0) {
+                              const end = v.buffered.end(v.buffered.length - 1)
+                              setVidBufferedPct(Math.min(100, Math.round((end / v.duration) * 100)))
+                            }
+                          }}
                           onLoadedMetadata={(e) => {
+                            if (Number.isFinite(e.currentTarget.duration)) setVidDuration(e.currentTarget.duration)
                             if (resumeTimeRef.current > 0.5) {
                               try {
                                 e.currentTarget.currentTime = resumeTimeRef.current
@@ -1532,6 +1564,7 @@ export function Lightbox({
                             }, 1800)
                           }}
                           onPlaying={() => {
+                            setVidPlaying(true)
                             if (videoStallTimer.current !== null) {
                               window.clearTimeout(videoStallTimer.current)
                               videoStallTimer.current = null
@@ -1539,12 +1572,9 @@ export function Lightbox({
                           }}
                           onClick={(e) => {
                             if (didDrag.current) return
-                            const rect = e.currentTarget.getBoundingClientRect()
-                            const y = e.clientY - rect.top
-                            if (y >= rect.height - 56) return
                             if (
                               zoom <= 1 &&
-                              isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height, 56)
+                              isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height)
                             ) {
                               e.preventDefault()
                               onClose()
@@ -1737,6 +1767,92 @@ export function Lightbox({
             >
               <ChevronRight className="w-6 h-6" />
             </button>
+          )}
+
+          {/* Lightweight Luma Video Controls Bar (floats outside the zoomed <video> layer for 0-lag 1200% zoom) */}
+          {asset.kind === 'video' && !mode360 && (
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="absolute bottom-20 sm:bottom-5 left-1/2 -translate-x-1/2 z-30 glass-strong rounded-2xl px-3.5 py-2 flex items-center gap-3 w-[min(92vw,34rem)] text-xs"
+              style={{
+                opacity: uiFadeOpacity,
+                pointerEvents: uiHidden || dismissAnim?.closing ? 'none' : 'auto',
+                transition: dismissAnim ? `opacity ${dismissAnim.ms}ms ease-out` : 'opacity 200ms ease',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const v = activeVideoRef.current
+                  if (!v) return
+                  if (v.paused) void v.play().catch(() => {})
+                  else v.pause()
+                }}
+                title={vidPlaying ? 'Pause' : 'Play'}
+                className="btn-plain p-1 shrink-0"
+              >
+                {vidPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              </button>
+              <span className="font-mono text-[11px] shrink-0 w-9 text-right" style={{ color: 'var(--text-secondary)' }}>
+                {formatDuration(vidTime)}
+              </span>
+              <div className="relative flex-1 flex items-center h-5">
+                <div className="absolute inset-x-0 h-1 rounded-full overflow-hidden pointer-events-none" style={{ background: 'var(--pill-active)' }}>
+                  <div className="h-full opacity-35" style={{ width: `${vidBufferedPct}%`, background: '#ffffff' }} />
+                </div>
+                <input
+                  type="range"
+                  aria-label="Seek video"
+                  min={0}
+                  max={vidDuration || 1}
+                  step={0.05}
+                  value={Math.min(vidTime, vidDuration || 1)}
+                  onChange={(e) => {
+                    const t = Number(e.target.value)
+                    setVidTime(t)
+                    if (activeVideoRef.current) activeVideoRef.current.currentTime = t
+                  }}
+                  className="relative w-full accent-[var(--accent)] cursor-pointer"
+                />
+              </div>
+              <span className="font-mono text-[11px] shrink-0 w-9" style={{ color: 'var(--text-secondary)' }}>
+                {formatDuration(vidDuration)}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const v = activeVideoRef.current
+                  if (!v) return
+                  v.muted = !v.muted
+                  setVidMuted(v.muted)
+                }}
+                title={vidMuted ? 'Unmute' : 'Mute'}
+                className="btn-plain p-1 shrink-0"
+              >
+                {vidMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const v = activeVideoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
+                  if (!v) return
+                  if (document.fullscreenElement) {
+                    void document.exitFullscreen().catch(() => {})
+                  } else if (v.requestFullscreen) {
+                    void v.requestFullscreen().catch(() => {})
+                  } else if (v.webkitEnterFullscreen) {
+                    v.webkitEnterFullscreen()
+                  }
+                }}
+                title="Fullscreen"
+                className="btn-plain p-1 shrink-0"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
         </div>
 
