@@ -30,6 +30,9 @@ import {
   useVaultRamUrl,
 } from '../utils/mediaCache'
 import { PhotosphereViewer } from './PhotosphereViewer'
+import { clearVideoPrebuffers, rememberLightboxItem, syncVideoPrebuffers } from '../utils/lightboxCache'
+
+type SlideshowTransition = 'slide' | 'fade' | 'zoom' | 'none'
 
 export interface OriginRect {
   left: number
@@ -73,14 +76,18 @@ export function Lightbox({
   const [slideshowPaused, setSlideshowPaused] = useState(false)
   const [slideshowSec, setSlideshowSec] = useState<3 | 5 | 10>(5)
   const [slideshowShuffle, setSlideshowShuffle] = useState(false)
-  const visitedSlidesRef = useRef<Set<number>>(new Set())
-  const [videoFallback, setVideoFallback] = useState(false)
-  const [videoQuality, setVideoQuality] = useState<'original' | '1080p' | '720p'>(() => {
-    const saved = localStorage.getItem('luma-video-quality')
-    return saved === '1080p' || saved === '720p' ? saved : 'original'
+  const [slideshowTransition, setSlideshowTransition] = useState<SlideshowTransition>(() => {
+    const saved = localStorage.getItem('luma-slideshow-transition')
+    return saved === 'fade' || saved === 'zoom' || saved === 'none' ? saved : 'slide'
   })
+  const [ssAnimKey, setSsAnimKey] = useState(0)
+  const visitedSlidesRef = useRef<Set<number>>(new Set())
+  const slideshowQueueRef = useRef<number[]>([])
+  const [videoFallback, setVideoFallback] = useState(false)
+  const [videoQuality, setVideoQuality] = useState<'original' | '1080p' | '720p'>('original')
   const videoStallTimer = useRef<number | null>(null)
-  const stallHintShownRef = useRef<string | null>(null)
+  const stallTimesRef = useRef<number[]>([])
+  const resumeTimeRef = useRef<number>(0)
   const [videoReady, setVideoReady] = useState(false)
   const [imgFallback, setImgFallback] = useState(false)
   const [loadedAssetId, setLoadedAssetId] = useState<string | null>(null)
@@ -488,6 +495,9 @@ export function Lightbox({
       window.clearTimeout(videoStallTimer.current)
       videoStallTimer.current = null
     }
+    stallTimesRef.current = []
+    resumeTimeRef.current = 0
+    setVideoQuality('original')
     setVideoFallback(false)
     setVideoReady(false)
     setImgFallback(false)
@@ -509,30 +519,119 @@ export function Lightbox({
     if (!v) return
     setVideoReady(false)
     return onFirstVideoFrame(v, () => setVideoReady(true))
-  }, [index, videoFallback, playLive])
+  }, [index, videoFallback, videoQuality, playLive])
+
+  // Keep the 4 most recently viewed Lightbox items warm in memory (LRU = 4)
+  useEffect(() => {
+    if (!asset) return
+    if (asset.kind === 'image' && currentFileUrl) {
+      rememberLightboxItem(asset.id, 'image', currentFileUrl, isVault)
+    } else if (asset.kind === 'video') {
+      const vUrl =
+        videoQuality !== 'original'
+          ? `/api/assets/${asset.id}/stream?q=${videoQuality}`
+          : currentFileUrl || `/api/assets/${asset.id}/file`
+      rememberLightboxItem(asset.id, 'video', vUrl, isVault)
+    }
+  }, [asset?.id, asset?.kind, currentFileUrl, videoQuality, isVault])
+
+  // Proactively pre-buffer adjacent videos (±1) so video buffer doesn't start at 0% on open
+  useEffect(() => {
+    const urls: string[] = []
+    for (const off of [1, -1]) {
+      const a = assets[index + off]
+      if (a && a.kind === 'video') {
+        urls.push(`/api/assets/${a.id}/file`)
+      }
+    }
+    syncVideoPrebuffers(urls)
+  }, [index, assets])
+
+  function fillSlideshowQueue(currentIdx: number) {
+    if (assets.length <= 1) {
+      slideshowQueueRef.current = []
+      return
+    }
+    const q = slideshowQueueRef.current.filter((i) => i >= 0 && i < assets.length && i !== currentIdx)
+    if (slideshowShuffle) {
+      const visited = visitedSlidesRef.current
+      visited.add(currentIdx)
+      while (q.length < Math.min(2, assets.length - 1)) {
+        const pool: number[] = []
+        for (let i = 0; i < assets.length; i++) {
+          if (!visited.has(i) && !q.includes(i) && i !== currentIdx) pool.push(i)
+        }
+        if (pool.length === 0) {
+          visited.clear()
+          visited.add(currentIdx)
+          for (let i = 0; i < assets.length; i++) {
+            if (!q.includes(i) && i !== currentIdx) pool.push(i)
+          }
+        }
+        if (pool.length === 0) break
+        const pick = pool[Math.floor(Math.random() * pool.length)]
+        q.push(pick)
+      }
+    } else {
+      let cur = q.length > 0 ? q[q.length - 1] : currentIdx
+      while (q.length < Math.min(2, assets.length - 1)) {
+        cur = (cur + 1) % assets.length
+        if (cur === currentIdx) break
+        q.push(cur)
+      }
+    }
+    slideshowQueueRef.current = q
+  }
+
+  // Pre-load the next 2 items in the Slideshow sequence (both full-res images and video buffers)
+  useEffect(() => {
+    if (!slideshow || assets.length <= 1) return
+    fillSlideshowQueue(index)
+    const upcoming = slideshowQueueRef.current
+    const imgs: HTMLImageElement[] = []
+    const vidUrls: string[] = []
+    for (const idx of upcoming) {
+      const a = assets[idx]
+      if (!a) continue
+      const tUrl = `/api/assets/${a.id}/thumb?size=md&v=${a.hasThumb ? 1 : 0}`
+      if (isVault) void fetchVaultRam(tUrl)
+      else void getOrFetchCachedMedia(tUrl)
+      if (a.kind === 'image') {
+        const fUrl = `/api/assets/${a.id}/file`
+        if (isVault) {
+          void fetchVaultRam(fUrl)
+        } else {
+          const im = new Image()
+          im.decoding = 'async'
+          im.src = fUrl
+          im.decode?.().catch(() => {})
+          imgs.push(im)
+        }
+      } else if (a.kind === 'video') {
+        vidUrls.push(`/api/assets/${a.id}/file`)
+      }
+    }
+    if (vidUrls.length > 0) syncVideoPrebuffers(vidUrls)
+    return () => {
+      imgs.length = 0
+    }
+  }, [slideshow, slideshowShuffle, index, assets, isVault])
 
   function advanceSlideshow() {
     if (assets.length <= 1) {
       setSlideshow(false)
       return
     }
-    if (slideshowShuffle) {
-      const visited = visitedSlidesRef.current
-      visited.add(index)
-      if (visited.size >= assets.length) {
-        visited.clear()
-        visited.add(index)
-      }
-      const choices: number[] = []
-      for (let i = 0; i < assets.length; i++) {
-        if (!visited.has(i)) choices.push(i)
-      }
-      const nextIdx = choices[Math.floor(Math.random() * choices.length)] ?? 0
-      onIndexChange(nextIdx)
-    } else if (index < assets.length - 1) {
-      animateTo(index + 1, index)
+    fillSlideshowQueue(index)
+    const nextIdx = slideshowQueueRef.current.shift() ?? (index + 1) % assets.length
+    visitedSlidesRef.current.add(index)
+    if (slideshowTransition === 'slide' && !slideshowShuffle && nextIdx === index + 1) {
+      animateTo(nextIdx, index)
     } else {
-      onIndexChange(0)
+      if (slideshowTransition === 'fade' || slideshowTransition === 'zoom') {
+        setSsAnimKey((k) => k + 1)
+      }
+      onIndexChange(nextIdx)
     }
   }
 
@@ -554,6 +653,7 @@ export function Lightbox({
       if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current)
       if (springClearTimer.current !== null) window.clearTimeout(springClearTimer.current)
       if (videoStallTimer.current !== null) window.clearTimeout(videoStallTimer.current)
+      clearVideoPrebuffers()
     }
   }, [])
 
@@ -1004,21 +1104,6 @@ export function Lightbox({
           <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-secondary)' }}>
             {asset.dateGroup}
           </span>
-          {asset.kind === 'video' && !mode360 && (
-            <button
-              onClick={() => {
-                const next = videoQuality === 'original' ? '1080p' : videoQuality === '1080p' ? '720p' : 'original'
-                setVideoQuality(next)
-                setVideoFallback(false)
-                localStorage.setItem('luma-video-quality', next)
-                onToast(`Video quality: ${next === 'original' ? 'Original' : next}`)
-              }}
-              title="Cycle video streaming quality (Original / 1080p / 720p)"
-              className={`btn-plain text-[11px] font-mono shrink-0 ${videoQuality !== 'original' ? 'btn-accent' : ''}`}
-            >
-              {videoQuality === 'original' ? 'Orig' : videoQuality}
-            </button>
-          )}
           {zoom > 1 && (
             <button
               onClick={() => {
@@ -1138,7 +1223,22 @@ export function Lightbox({
             {slideshowSec}s
           </button>
           <button
-            onClick={() => setSlideshowShuffle((v) => !v)}
+            onClick={() => {
+              const order: SlideshowTransition[] = ['slide', 'fade', 'zoom', 'none']
+              const next = order[(order.indexOf(slideshowTransition) + 1) % order.length]
+              setSlideshowTransition(next)
+              localStorage.setItem('luma-slideshow-transition', next)
+            }}
+            title="Slideshow transition style"
+            className="btn-plain text-[11px] px-1 capitalize"
+          >
+            {slideshowTransition === 'none' ? 'Cut' : slideshowTransition}
+          </button>
+          <button
+            onClick={() => {
+              slideshowQueueRef.current = []
+              setSlideshowShuffle((v) => !v)
+            }}
             title="Shuffle"
             className={`btn-plain p-1 ${slideshowShuffle ? 'btn-accent' : ''}`}
           >
@@ -1260,8 +1360,14 @@ export function Lightbox({
               if (!isCurrent && (isDismissing || dismissDy !== 0 || dismissAnim !== null)) return null
               return (
                 <div
-                  key={slideAsset.id}
-                  className="absolute inset-0 flex items-center justify-center"
+                  key={isCurrent && slideshow && (slideshowTransition === 'fade' || slideshowTransition === 'zoom') ? `${slideAsset.id}-ss-${ssAnimKey}` : slideAsset.id}
+                  className={`absolute inset-0 flex items-center justify-center ${
+                    isCurrent && slideshow && slideshowTransition === 'fade'
+                      ? 'luma-ss-fade'
+                      : isCurrent && slideshow && slideshowTransition === 'zoom'
+                        ? 'luma-ss-zoom'
+                        : ''
+                  }`}
                   style={{
                     transform:
                       offset === 0
@@ -1342,15 +1448,42 @@ export function Lightbox({
                           controls
                           autoPlay
                           playsInline
-                          onWaiting={() => {
-                            if (videoQuality !== 'original' || stallHintShownRef.current === slideAsset.id) return
-                            if (slideAsset.width < 1920 && slideAsset.sizeBytes < 25 * 1024 * 1024) return
+                          onLoadedMetadata={(e) => {
+                            if (resumeTimeRef.current > 0.5) {
+                              try {
+                                e.currentTarget.currentTime = resumeTimeRef.current
+                              } catch {
+                                // ignore
+                              }
+                              resumeTimeRef.current = 0
+                            }
+                          }}
+                          onWaiting={(e) => {
+                            // Automatic medium-sensitivity quality adaptation (Original -> 1080p -> 720p)
+                            if (videoQuality === '720p') return
+                            const v = e.currentTarget
+                            const now = Date.now()
+                            stallTimesRef.current = stallTimesRef.current.filter((t) => now - t < 10000)
+                            stallTimesRef.current.push(now)
+                            const stepDown = () => {
+                              resumeTimeRef.current = v.currentTime || 0
+                              stallTimesRef.current = []
+                              setVideoFallback(false)
+                              setVideoQuality((q) => (q === 'original' ? '1080p' : '720p'))
+                            }
+                            if (stallTimesRef.current.length >= 2) {
+                              if (videoStallTimer.current !== null) {
+                                window.clearTimeout(videoStallTimer.current)
+                                videoStallTimer.current = null
+                              }
+                              stepDown()
+                              return
+                            }
                             if (videoStallTimer.current !== null) window.clearTimeout(videoStallTimer.current)
                             videoStallTimer.current = window.setTimeout(() => {
                               videoStallTimer.current = null
-                              stallHintShownRef.current = slideAsset.id
-                              onToast('Slow stream? Tap "Orig" → "1080p" for faster HW-transcoded playback')
-                            }, 3500)
+                              stepDown()
+                            }, 1800)
                           }}
                           onPlaying={() => {
                             if (videoStallTimer.current !== null) {

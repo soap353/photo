@@ -252,3 +252,32 @@ button, a {
   pointer-events: none;
   animation: luma-spacer-open 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* Slideshow transitions */
+@keyframes luma-ss-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes luma-ss-zoom {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.luma-ss-fade {
+  animation: luma-ss-fade 420ms ease-in-out both;
+}
+
+.luma-ss-zoom {
+  animation: luma-ss-zoom 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}

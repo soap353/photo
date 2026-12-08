@@ -256,19 +256,54 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
       }
     }
 
-    const onTouchMovePrevent = (e: TouchEvent) => {
-      if (dragRef.current) e.preventDefault()
+    const onPointerCancel = () => {
+      // On mobile browsers, pointercancel can fire during scroll handoff; if already lifted, keep dragging via touchmove/touchend
+      if (dragRef.current) return
+      if (pendingRef.current) {
+        clearHoldTimers()
+        pendingRef.current = null
+        setPressingId(null)
+      }
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!dragRef.current || e.touches.length === 0) return
+      e.preventDefault()
+      const t = e.touches[0]
+      const dx = t.clientX - ptrRef.current.lastX
+      ptrRef.current.lastX = t.clientX
+      ptrRef.current.x = t.clientX
+      ptrRef.current.y = t.clientY
+      ptrRef.current.vx = ptrRef.current.vx * 0.55 + dx * 0.45
+      computeSlot(t.clientX, t.clientY)
+    }
+
+    const onTouchEnd = () => {
+      if (dragRef.current) {
+        finishDrag(true)
+        window.setTimeout(() => {
+          didReorderDragRef.current = false
+        }, 60)
+      } else if (pendingRef.current) {
+        clearHoldTimers()
+        pendingRef.current = null
+        setPressingId(null)
+      }
     }
 
     window.addEventListener('pointermove', onPointerMove, { passive: true })
     window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('pointercancel', onPointerUp)
-    window.addEventListener('touchmove', onTouchMovePrevent, { passive: false })
+    window.addEventListener('pointercancel', onPointerCancel)
+    window.addEventListener('touchmove', onTouchMove, { passive: false })
+    window.addEventListener('touchend', onTouchEnd)
+    window.addEventListener('touchcancel', onTouchEnd)
     return () => {
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('pointercancel', onPointerUp)
-      window.removeEventListener('touchmove', onTouchMovePrevent)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      window.removeEventListener('touchmove', onTouchMove)
+      window.removeEventListener('touchend', onTouchEnd)
+      window.removeEventListener('touchcancel', onTouchEnd)
     }
   }, [enabled])
 

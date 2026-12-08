@@ -288,5 +288,10 @@ export const MediaTile = memo(function MediaTile({
   prev.compactOverlay === next.compactOverlay &&
   prev.selectMode === next.selectMode &&
   prev.selected === next.selected &&
-  prev.isVault === next.isVault
+  prev.isVault === next.isVault &&
+  prev.reorderIdx === next.reorderIdx &&
+  prev.isPressing === next.isPressing &&
+  prev.isDragging === next.isDragging &&
+  prev.isHiddenForPart === next.isHiddenForPart &&
+  Boolean(prev.onPointerDown) === Boolean(next.onPointerDown)
 )

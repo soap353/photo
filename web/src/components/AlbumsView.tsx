@@ -18,6 +18,7 @@ import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
 import { useGridReorder } from '../hooks/useGridReorder'
 import { usePinchGalleryZoom } from '../hooks/usePinchGalleryZoom'
 import { clearVaultRamCache, enqueueRemoteSmallFiles } from '../utils/mediaCache'
+import { clearLightboxMemory } from '../utils/lightboxCache'
 
 interface Props {
   albums: Album[]
@@ -128,6 +129,7 @@ export function AlbumsView({
     setSelectedIds(new Set())
     if (cur?.isLocked) {
       clearVaultRamCache()
+      clearLightboxMemory()
       await api.lockAlbum(cur.id).catch(() => {})
       onRefresh()
     }
