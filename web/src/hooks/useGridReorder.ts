@@ -191,7 +191,7 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
     if (insertIdxRef.current !== nextIdx) {
       insertIdxRef.current = nextIdx
       setInsertIdx(nextIdx)
-      // Reset 600ms hover space-parting timer whenever target slot changes
+      // Reset 1-second hover space-parting timer whenever target slot changes
       clearPartTimer()
       if (partedSlotRef.current !== null) {
         snapshotTileRects()
@@ -205,7 +205,7 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
           partedSlotRef.current = nextIdx
           setPartedSlot(nextIdx)
         }
-      }, 600)
+      }, 450)
     }
   }
 
