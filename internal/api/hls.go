@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -201,13 +202,13 @@ func (s *Server) handleHLSMaster(w http.ResponseWriter, r *http.Request) {
 				rw = 2
 			}
 		}
-		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=\"avc1.640028,mp4a.40.2\"\n", rung.Bandwidth, rw, rh)
+		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d\n", rung.Bandwidth, rw, rh)
 		fmt.Fprintf(&b, "variant/%s.m3u8\n", rung.Name)
 		added++
 	}
 	if added == 0 {
 		rung := hlsRungs[len(hlsRungs)-1]
-		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=\"avc1.640028,mp4a.40.2\"\n", rung.Bandwidth)
+		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d\n", rung.Bandwidth)
 		fmt.Fprintf(&b, "variant/%s.m3u8\n", rung.Name)
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -319,18 +320,42 @@ func (s *Server) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	enc := s.thumbs.HWEncoder()
+	segBytes, err := encodeHLSSegment(r.Context(), ffmpeg, enc, inputArg, startSec, rung)
+	if err != nil && enc != "libx264" {
+		log.Printf("hls segment %s (%s) with %s failed (%v), retrying with libx264", id, q, enc, err)
+		segBytes, err = encodeHLSSegment(r.Context(), ffmpeg, "libx264", inputArg, startSec, rung)
+	}
+	if err != nil || len(segBytes) == 0 {
+		log.Printf("hls segment %s (%s #%d) encode failed: %v", id, q, segIdx, err)
+		writeErr(w, http.StatusInternalServerError, "hls segment encode failed")
+		return
+	}
+	if !isLocked {
+		globalHLSCache.Put(cacheKey, segBytes)
+	}
+	w.Header().Set("Content-Type", "video/mp2t")
+	if isLocked {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
+	_, _ = w.Write(segBytes)
+}
+
+func encodeHLSSegment(parentCtx context.Context, ffmpeg, enc, inputArg string, startSec float64, rung hlsRung) ([]byte, error) {
 	args := []string{"-loglevel", "error"}
 	if enc == "h264_vaapi" {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
-	// Fast input seek (-ss before -i) jumps directly via HTTP Range / file seek in <2ms!
+	// Fast input seek (-ss before -i) jumps directly via HTTP Range / file seek in <2ms;
+	// -t after -i caps exact output segment duration.
 	args = append(args,
 		"-ss", fmt.Sprintf("%.3f", startSec),
-		"-t", fmt.Sprintf("%.3f", hlsSegDuration),
 		"-i", inputArg,
+		"-t", fmt.Sprintf("%.3f", hlsSegDuration),
 	)
 
-	scaleFilter := fmt.Sprintf("scale=-2:min(%d\\,ih)", rung.Height)
+	scaleFilter := fmt.Sprintf("scale=-2:trunc(min(%d\\,ih)/2)*2", rung.Height)
 	switch enc {
 	case "h264_nvenc":
 		args = append(args, "-vf", scaleFilter, "-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "yuv420p")
@@ -354,27 +379,31 @@ func (s *Server) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
 		"pipe:1",
 	)
 
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
-	var outBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	if err := cmd.Run(); err != nil || outBuf.Len() == 0 {
-		writeErr(w, http.StatusInternalServerError, "hls segment encode failed")
-		return
+	// Strip proxy env vars so FFmpeg never routes the 127.0.0.1 loopback bridge through an external HTTP proxy
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		k := strings.ToLower(strings.SplitN(kv, "=", 2)[0])
+		if k == "http_proxy" || k == "https_proxy" || k == "all_proxy" {
+			continue
+		}
+		env = append(env, kv)
 	}
+	env = append(env, "NO_PROXY=127.0.0.1,localhost")
+	cmd.Env = env
 
-	segBytes := outBuf.Bytes()
-	if !isLocked {
-		globalHLSCache.Put(cacheKey, segBytes)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(errBuf.String()))
 	}
-	w.Header().Set("Content-Type", "video/mp2t")
-	if isLocked {
-		w.Header().Set("Cache-Control", "no-store")
-	} else {
-		w.Header().Set("Cache-Control", "private, max-age=3600")
+	if outBuf.Len() == 0 {
+		return nil, fmt.Errorf("empty mpegts output: %s", strings.TrimSpace(errBuf.String()))
 	}
-	_, _ = w.Write(segBytes)
+	return outBuf.Bytes(), nil
 }
 
 func findHLSRung(name string) (hlsRung, bool) {

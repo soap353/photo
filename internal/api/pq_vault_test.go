@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -477,5 +478,36 @@ func TestHLSMasterAndVariantPlaylists(t *testing.T) {
 	h.ServeHTTP(rVar, httptest.NewRequest("GET", "/api/assets/v1/hls/variant/720p.m3u8", nil))
 	if rVar.Code != 200 || !bytes.Contains(rVar.Body.Bytes(), []byte("../seg/720p/0.ts")) || !bytes.Contains(rVar.Body.Bytes(), []byte("#EXT-X-ENDLIST")) {
 		t.Fatalf("unexpected variant playlist: status=%d body=%s", rVar.Code, rVar.Body.String())
+	}
+
+	// End-to-end PQ-encrypted .lumaenc HLS segment encode via 127.0.0.1 loopback bridge
+	ffmpeg := thumbs.FFmpegPath()
+	if ffmpeg == "" {
+		t.Skip("ffmpeg unavailable")
+	}
+	rawMP4 := filepath.Join(dir, "sample.mp4")
+	if out, err := exec.Command(ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=5:size=1280x720:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:duration=5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", rawMP4).CombinedOutput(); err != nil {
+		t.Fatalf("generate test mp4 failed: %v %s", err, string(out))
+	}
+	encPath := filepath.Join(dir, "sample.mp4.lumaenc")
+	if err := media.EncryptFileToVaultPQ(rawMP4, encPath, srv.masterPQ); err != nil {
+		t.Fatalf("EncryptFileToVaultPQ: %v", err)
+	}
+	_, err = conn.Exec(`
+		INSERT INTO assets (id, sha256, orig_name, storage_path, mime, kind, size_bytes, width, height, duration_sec, taken_at, created_at, batch_ts, batch_seq, custom_order)
+		VALUES ('v2', 'sha-v2', 'sample.mp4', ?, 'video/mp4', 'video', 100000, 1280, 720, 5.0, '2026-06-01T12:00:00Z', '2026-06-01T12:00:00Z', 1001, 0, 1001)
+	`, encPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rSeg0 := httptest.NewRecorder()
+	h.ServeHTTP(rSeg0, httptest.NewRequest("GET", "/api/assets/v2/hls/seg/720p/0.ts", nil))
+	if rSeg0.Code != 200 || rSeg0.Body.Len() < 1024 || rSeg0.Body.Bytes()[0] != 0x47 {
+		t.Fatalf("seg0 failed: status=%d len=%d body=%q", rSeg0.Code, rSeg0.Body.Len(), rSeg0.Body.String()[:min(120, rSeg0.Body.Len())])
+	}
+	rSeg1 := httptest.NewRecorder()
+	h.ServeHTTP(rSeg1, httptest.NewRequest("GET", "/api/assets/v2/hls/seg/480p/1.ts", nil))
+	if rSeg1.Code != 200 || rSeg1.Body.Len() < 1024 || rSeg1.Body.Bytes()[0] != 0x47 {
+		t.Fatalf("seg1 failed: status=%d len=%d", rSeg1.Code, rSeg1.Body.Len())
 	}
 }

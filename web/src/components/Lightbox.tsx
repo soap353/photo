@@ -657,6 +657,28 @@ export function Lightbox({
     if (!v) return
     const hlsUrl = `/api/assets/${asset.id}/hls/master.m3u8`
 
+    let settled = false
+    let mediaRecoveries = 0
+    const markReady = () => {
+      settled = true
+      if (watchdog !== null) {
+        window.clearTimeout(watchdog)
+        watchdog = null
+      }
+    }
+    const onReady = () => markReady()
+    v.addEventListener('loadeddata', onReady)
+    v.addEventListener('canplay', onReady)
+    v.addEventListener('playing', onReady)
+
+    // Fast (<3s) automatic fallback to direct /file if HLS ever stalls or fails to produce a first frame
+    let watchdog: number | null = window.setTimeout(() => {
+      watchdog = null
+      if (!settled && v.readyState < 2) {
+        setHlsDisabled(true)
+      }
+    }, 3000)
+
     if (Hls.isSupported()) {
       const hls = new Hls({
         startLevel: -1,
@@ -666,6 +688,30 @@ export function Lightbox({
         maxBufferLength: 14,
         maxMaxBufferLength: 30,
         backBufferLength: 10,
+        manifestLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: 3000,
+            maxLoadTimeMs: 4000,
+            timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+            errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+          },
+        },
+        playlistLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: 3000,
+            maxLoadTimeMs: 4000,
+            timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+            errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+          },
+        },
+        fragLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: 4000,
+            maxLoadTimeMs: 8000,
+            timeoutRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 500 },
+            errorRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 500 },
+          },
+        },
       })
       hls.loadSource(hlsUrl)
       hls.attachMedia(v)
@@ -674,14 +720,20 @@ export function Lightbox({
       })
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (!data.fatal) return
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 1) {
+          mediaRecoveries++
           hls.recoverMediaError()
         } else {
+          markReady()
           hls.destroy()
           setHlsDisabled(true)
         }
       })
       return () => {
+        if (watchdog !== null) window.clearTimeout(watchdog)
+        v.removeEventListener('loadeddata', onReady)
+        v.removeEventListener('canplay', onReady)
+        v.removeEventListener('playing', onReady)
         hls.destroy()
       }
     }
@@ -690,11 +742,19 @@ export function Lightbox({
       v.src = hlsUrl
       void v.play().catch(() => {})
       return () => {
+        if (watchdog !== null) window.clearTimeout(watchdog)
+        v.removeEventListener('loadeddata', onReady)
+        v.removeEventListener('canplay', onReady)
+        v.removeEventListener('playing', onReady)
         v.removeAttribute('src')
         v.load()
       }
     }
 
+    if (watchdog !== null) window.clearTimeout(watchdog)
+    v.removeEventListener('loadeddata', onReady)
+    v.removeEventListener('canplay', onReady)
+    v.removeEventListener('playing', onReady)
     setHlsDisabled(true)
   }, [useHLS, asset?.id])
 
