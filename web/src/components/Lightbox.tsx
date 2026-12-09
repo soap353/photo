@@ -778,35 +778,59 @@ export function Lightbox({
         },
       })
 
-      // Immediately step down resolution/bitrate when playback hits the end of its buffer
+      // Immediately step down resolution/bitrate the second the video starts buffering
       const stepDownOnStall = () => {
         const now = Date.now()
-        if (now - lastStepDownAt < 1800) return
-        const cur = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel
+        if (now - lastStepDownAt < 400) return
+        const cur = hls.currentLevel >= 0 ? hls.currentLevel : hls.nextLoadLevel >= 0 ? hls.nextLoadLevel : hls.loadLevel
         if (cur > 0) {
           lastStepDownAt = now
           const target = cur - 1
-          hls.nextLoadLevel = target
           hls.autoLevelCapping = target
+          hls.nextLoadLevel = target
+          hls.loadLevel = target
+          if (capLiftTimer !== null) window.clearTimeout(capLiftTimer)
+          capLiftTimer = window.setTimeout(() => {
+            capLiftTimer = null
+            hls.autoLevelCapping = -1
+          }, 8000)
+        }
+      }
+      const onWaiting = () => {
+        if (!v.paused && !v.ended) stepDownOnStall()
+      }
+      const onTimeUpdate = () => {
+        if (!settled || v.paused || v.ended || !v.buffered.length) return
+        const ct = v.currentTime
+        for (let i = 0; i < v.buffered.length; i++) {
+          if (ct >= v.buffered.start(i) - 0.1 && ct <= v.buffered.end(i)) {
+            if (v.buffered.end(i) - ct < 1.2) {
+              stepDownOnStall()
+            }
+            break
+          }
+        }
+      }
+      v.addEventListener('waiting', onWaiting)
+      v.addEventListener('timeupdate', onTimeUpdate)
+
+      hls.loadSource(hlsUrl)
+      hls.attachMedia(v)
+      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+        if (forceHLS && data.levels.length > 1) {
+          // Stay at lowest rung initially when switching due to a buffer stall, then lift cap after 6s
+          hls.autoLevelCapping = 0
+          hls.loadLevel = 0
           if (capLiftTimer !== null) window.clearTimeout(capLiftTimer)
           capLiftTimer = window.setTimeout(() => {
             capLiftTimer = null
             hls.autoLevelCapping = -1
           }, 6000)
         }
-      }
-      const onWaiting = () => {
-        if (settled && !v.paused && !v.ended) stepDownOnStall()
-      }
-      v.addEventListener('waiting', onWaiting)
-
-      hls.loadSource(hlsUrl)
-      hls.attachMedia(v)
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
         void v.play().catch(() => {})
       })
       hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+        if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT) {
           stepDownOnStall()
         }
         if (!data.fatal) return
@@ -826,6 +850,7 @@ export function Lightbox({
         v.removeEventListener('canplay', onReady)
         v.removeEventListener('playing', onReady)
         v.removeEventListener('waiting', onWaiting)
+        v.removeEventListener('timeupdate', onTimeUpdate)
         hls.destroy()
       }
     }
@@ -1854,18 +1879,26 @@ export function Lightbox({
                             }
                           }}
                           onWaiting={(e) => {
-                            // If playing direct /file (HLS not pre-cached yet) and buffer stalls >1.2s,
-                            // switch seamlessly to lower-bitrate HLS ABR at the current timestamp.
+                            // The second direct /file playback starts buffering, switch immediately to lower-bitrate HLS ABR.
                             if (!useHLS && !hlsDisabled && !mode360 && !playLive && slideAsset.durationSec >= 2) {
                               const v = e.currentTarget
-                              if (directStallTimerRef.current !== null) window.clearTimeout(directStallTimerRef.current)
-                              directStallTimerRef.current = window.setTimeout(() => {
+                              if (v.paused || v.ended) return
+                              if (directStallTimerRef.current !== null) {
+                                window.clearTimeout(directStallTimerRef.current)
                                 directStallTimerRef.current = null
-                                if (!v.paused && !v.ended && v.readyState < 3) {
-                                  resumeTimeRef.current = v.currentTime || 0
-                                  setForceHLS(true)
-                                }
-                              }, 1200)
+                              }
+                              if (v.currentTime > 0.15) {
+                                resumeTimeRef.current = v.currentTime || 0
+                                setForceHLS(true)
+                              } else {
+                                directStallTimerRef.current = window.setTimeout(() => {
+                                  directStallTimerRef.current = null
+                                  if (!v.paused && !v.ended && v.readyState < 3) {
+                                    resumeTimeRef.current = v.currentTime || 0
+                                    setForceHLS(true)
+                                  }
+                                }, 800)
+                              }
                             }
                           }}
                           onPause={() => {
