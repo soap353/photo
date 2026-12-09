@@ -110,6 +110,7 @@ func (s *Server) onThumbAssetDone(assetID string) {
 			for _, aid := range albumIDs {
 				if s.getVaultKey(aid).Valid() {
 					s.lockAssetInAlbum(aid, assetID)
+					s.EnqueueHLSPrecache(assetID)
 					return
 				}
 			}
@@ -117,6 +118,7 @@ func (s *Server) onThumbAssetDone(assetID string) {
 		}
 	}
 	s.encryptAssetWithMasterPQ(assetID)
+	s.EnqueueHLSPrecache(assetID)
 }
 
 // removeFileWithRetry deletes a plaintext file, retrying briefly on Windows in case a worker/AV handle just closed.

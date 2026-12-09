@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ var hlsRungs = []hlsRung{
 	{Name: "1080p", Height: 1080, Bandwidth: 6200000, VideoRate: "5500k", MaxRate: "6500k", BufSize: "11M", AudioRate: "128k"},
 	{Name: "720p", Height: 720, Bandwidth: 2600000, VideoRate: "2200k", MaxRate: "2800k", BufSize: "5M", AudioRate: "128k"},
 	{Name: "480p", Height: 480, Bandwidth: 1100000, VideoRate: "900k", MaxRate: "1200k", BufSize: "2400k", AudioRate: "96k"},
+	{Name: "360p", Height: 360, Bandwidth: 550000, VideoRate: "450k", MaxRate: "650k", BufSize: "1200k", AudioRate: "64k"},
 }
 
 type hlsSegCache struct {
@@ -186,11 +188,7 @@ func (s *Server) handleHLSMaster(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n")
 	added := 0
-	for _, rung := range hlsRungs {
-		// Skip rungs higher than source resolution (unless source height unknown or it's the lowest rung)
-		if height > 0 && rung.Height > height+64 && rung.Name != "480p" {
-			continue
-		}
+	for _, rung := range applicableHLSRungs(height) {
 		rw, rh := rung.Height*16/9, rung.Height
 		if width > 0 && height > 0 {
 			rh = rung.Height
@@ -225,6 +223,12 @@ func (s *Server) handleHLSVariant(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSuffix(r.PathValue("q"), ".m3u8")
 	if _, ok := findHLSRung(q); !ok {
 		writeErr(w, http.StatusBadRequest, "invalid quality")
+		return
+	}
+	if cachedPl, hit := s.readCachedHLSFile(id, filepath.Join(q, "index.m3u8")); hit {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(cachedPl)
 		return
 	}
 	_, _, _, dur, err := s.loadVideoMeta(id)
@@ -278,6 +282,20 @@ func (s *Server) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "video/mp2t")
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 		_, _ = w.Write(cached)
+		return
+	}
+	if diskSeg, hit := s.readCachedHLSFile(id, filepath.Join(q, fmt.Sprintf("%d.ts", segIdx))); hit {
+		isLocked := s.assetInLockedAlbum(id)
+		if !isLocked {
+			globalHLSCache.Put(cacheKey, diskSeg)
+		}
+		w.Header().Set("Content-Type", "video/mp2t")
+		if isLocked {
+			w.Header().Set("Cache-Control", "no-store")
+		} else {
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+		}
+		_, _ = w.Write(diskSeg)
 		return
 	}
 
@@ -413,4 +431,292 @@ func findHLSRung(name string) (hlsRung, bool) {
 		}
 	}
 	return hlsRung{}, false
+}
+
+func applicableHLSRungs(height int) []hlsRung {
+	var out []hlsRung
+	for _, rung := range hlsRungs {
+		if height > 0 && rung.Height > height+64 && rung.Name != "360p" {
+			continue
+		}
+		out = append(out, rung)
+	}
+	if len(out) == 0 {
+		out = append(out, hlsRungs[len(hlsRungs)-1])
+	}
+	return out
+}
+
+func ffmpegCleanEnv() []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		k := strings.ToLower(strings.SplitN(kv, "=", 2)[0])
+		if k == "http_proxy" || k == "https_proxy" || k == "all_proxy" {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "NO_PROXY=127.0.0.1,localhost")
+	return env
+}
+
+func (s *Server) hlsCacheDir(assetID string) string {
+	if s.ingestor == nil {
+		return ""
+	}
+	return filepath.Join(s.ingestor.DataDir(), "hls-cache", assetID)
+}
+
+func (s *Server) removeHLSCache(assetID string) {
+	if d := s.hlsCacheDir(assetID); d != "" {
+		_ = os.RemoveAll(d)
+	}
+}
+
+func (s *Server) readCachedHLSFile(assetID, relPath string) ([]byte, bool) {
+	dir := s.hlsCacheDir(assetID)
+	if dir == "" {
+		return nil, false
+	}
+	encPath := filepath.Join(dir, relPath+".lumaenc")
+	if _, err := os.Stat(encPath); err != nil {
+		return nil, false
+	}
+	key, _ := s.resolveAssetKey(assetID)
+	if !key.Valid() {
+		return nil, false
+	}
+	vr, _, err := media.OpenVaultReaderPQ(encPath, key)
+	if err != nil {
+		return nil, false
+	}
+	defer vr.Close()
+	b, err := io.ReadAll(vr)
+	if err != nil || len(b) == 0 {
+		return nil, false
+	}
+	return b, true
+}
+
+// StartHLSPrecacher starts the single low-priority background worker and scans existing videos
+// that do not yet have PQ-encrypted HLS segments cached on disk.
+func (s *Server) StartHLSPrecacher() {
+	if s.thumbs == nil || s.thumbs.FFmpegPath() == "" || s.ingestor == nil {
+		return
+	}
+	s.startHLSWorker()
+	rows, err := s.db.Query(`SELECT id FROM assets WHERE deleted_at IS NULL AND kind = 'video' AND duration_sec >= 1.5 ORDER BY created_at DESC`)
+	if err != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if _, err := os.Stat(filepath.Join(s.hlsCacheDir(id), ".done")); err == nil {
+			continue
+		}
+		s.EnqueueHLSPrecache(id)
+	}
+}
+
+func (s *Server) startHLSWorker() {
+	s.hlsOnce.Do(func() {
+		go func() {
+			for id := range s.hlsQueue {
+				s.precacheVideoHLS(id)
+				s.hlsMu.Lock()
+				delete(s.hlsQueued, id)
+				s.hlsMu.Unlock()
+			}
+		}()
+	})
+}
+
+// EnqueueHLSPrecache schedules a video asset for background PQ-encrypted HLS pre-transcoding.
+func (s *Server) EnqueueHLSPrecache(assetID string) {
+	if assetID == "" || s.thumbs == nil || s.thumbs.FFmpegPath() == "" || s.ingestor == nil {
+		return
+	}
+	var kind string
+	var dur float64
+	if err := s.db.QueryRow(`SELECT kind, duration_sec FROM assets WHERE id = ? AND deleted_at IS NULL`, assetID).Scan(&kind, &dur); err != nil || kind != "video" || dur < 1.5 {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(s.hlsCacheDir(assetID), ".done")); err == nil {
+		return
+	}
+	s.startHLSWorker()
+	s.hlsMu.Lock()
+	if s.hlsQueued[assetID] {
+		s.hlsMu.Unlock()
+		return
+	}
+	s.hlsQueued[assetID] = true
+	s.hlsMu.Unlock()
+	select {
+	case s.hlsQueue <- assetID:
+	default:
+		s.hlsMu.Lock()
+		delete(s.hlsQueued, assetID)
+		s.hlsMu.Unlock()
+	}
+}
+
+func (s *Server) precacheVideoHLS(assetID string) {
+	cacheRoot := s.hlsCacheDir(assetID)
+	if cacheRoot == "" {
+		return
+	}
+	doneMarker := filepath.Join(cacheRoot, ".done")
+	if _, err := os.Stat(doneMarker); err == nil {
+		return
+	}
+	storagePath, _, height, dur, err := s.loadVideoMeta(assetID)
+	if err != nil || dur < 1.5 {
+		return
+	}
+	ffmpeg := s.thumbs.FFmpegPath()
+	if ffmpeg == "" {
+		return
+	}
+	key, _ := s.resolveAssetKey(assetID)
+	if !key.Valid() {
+		return
+	}
+
+	inputArg := storagePath
+	var cleanup func()
+	if media.IsVaultFile(storagePath) {
+		inputArg, cleanup = registerLoopbackSource(storagePath, key)
+		if inputArg == "" {
+			return
+		}
+		defer cleanup()
+	} else if _, err := os.Stat(storagePath); err != nil {
+		return
+	}
+
+	// Pre-transcode fastest/lowest rungs first (360p -> 480p -> 720p -> 1080p) so fast-start is ready immediately
+	rungs := applicableHLSRungs(height)
+	enc := s.thumbs.HWEncoder()
+	tmpBase := filepath.Join(s.ingestor.DataDir(), "tmp")
+	_ = os.MkdirAll(tmpBase, 0o700)
+
+	allOK := true
+	for i := len(rungs) - 1; i >= 0; i-- {
+		rung := rungs[i]
+		rungDir := filepath.Join(cacheRoot, rung.Name)
+		if _, err := os.Stat(filepath.Join(rungDir, "index.m3u8.lumaenc")); err == nil {
+			continue
+		}
+		tmpDir, err := os.MkdirTemp(tmpBase, "hls-*")
+		if err != nil {
+			allOK = false
+			continue
+		}
+		err = encodeHLSRungToDir(ffmpeg, enc, inputArg, tmpDir, rung)
+		if err != nil && enc != "libx264" {
+			_ = os.RemoveAll(tmpDir)
+			tmpDir, err = os.MkdirTemp(tmpBase, "hls-*")
+			if err == nil {
+				err = encodeHLSRungToDir(ffmpeg, "libx264", inputArg, tmpDir, rung)
+			}
+		}
+		if err != nil {
+			log.Printf("hls precache %s (%s) failed: %v", assetID, rung.Name, err)
+			_ = os.RemoveAll(tmpDir)
+			allOK = false
+			continue
+		}
+
+		// Rewrite playlist segment paths to ../seg/<rung>/<idx>.ts and PQ-encrypt all files into hls-cache
+		plPath := filepath.Join(tmpDir, "index.m3u8")
+		plBytes, readErr := os.ReadFile(plPath)
+		if readErr != nil || len(plBytes) == 0 {
+			_ = os.RemoveAll(tmpDir)
+			allOK = false
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(string(plBytes), "\r\n", "\n"), "\n")
+		for li, line := range lines {
+			trim := strings.TrimSpace(line)
+			if strings.HasSuffix(trim, ".ts") && !strings.HasPrefix(trim, "#") {
+				lines[li] = "../seg/" + rung.Name + "/" + trim
+			}
+		}
+		_ = os.WriteFile(plPath, []byte(strings.Join(lines, "\n")), 0o600)
+
+		_ = os.MkdirAll(rungDir, 0o700)
+		entries, _ := os.ReadDir(tmpDir)
+		rungOK := true
+		for _, ent := range entries {
+			if ent.IsDir() {
+				continue
+			}
+			src := filepath.Join(tmpDir, ent.Name())
+			dst := filepath.Join(rungDir, ent.Name()+".lumaenc")
+			if encErr := media.EncryptFileToVaultPQ(src, dst, key); encErr != nil {
+				rungOK = false
+				break
+			}
+		}
+		_ = os.RemoveAll(tmpDir)
+		if !rungOK {
+			_ = os.RemoveAll(rungDir)
+			allOK = false
+		}
+	}
+	if allOK {
+		_ = os.WriteFile(doneMarker, []byte("ok"), 0o600)
+		log.Printf("HLS PQ pre-transcode complete for video %s (%d rungs)", assetID, len(rungs))
+	}
+}
+
+func encodeHLSRungToDir(ffmpeg, enc, inputArg, outDir string, rung hlsRung) error {
+	args := []string{"-loglevel", "error"}
+	if enc == "h264_vaapi" {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	args = append(args, "-i", inputArg)
+	scaleFilter := fmt.Sprintf("scale=-2:trunc(min(%d\\,ih)/2)*2", rung.Height)
+	switch enc {
+	case "h264_nvenc":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "yuv420p")
+	case "h264_qsv":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "nv12")
+	case "h264_amf":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_amf", "-quality", "speed", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "yuv420p")
+	case "h264_videotoolbox":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_videotoolbox", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-pix_fmt", "yuv420p")
+	case "h264_vaapi":
+		args = append(args, "-vf", scaleFilter+",format=nv12,hwupload", "-c:v", "h264_vaapi", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate)
+	default:
+		args = append(args, "-vf", scaleFilter, "-c:v", "libx264", "-preset", "veryfast", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "yuv420p")
+	}
+	args = append(args,
+		"-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
+		"-c:a", "aac", "-b:a", rung.AudioRate, "-ac", "2",
+		"-f", "hls",
+		"-hls_time", fmt.Sprintf("%.0f", hlsSegDuration),
+		"-hls_playlist_type", "vod",
+		"-hls_flags", "independent_segments",
+		"-hls_segment_filename", filepath.Join(outDir, "%d.ts"),
+		filepath.Join(outDir, "index.m3u8"),
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	cmd.Env = ffmpegCleanEnv()
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(errBuf.String()))
+	}
+	return nil
 }

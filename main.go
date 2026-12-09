@@ -81,8 +81,12 @@ func main() {
 	if n := srv.SweepOrphanedVaultPlaintext(); n > 0 {
 		log.Printf("Cleaned up %d orphaned plaintext file(s) from library/thumbs for encrypted vault assets", n)
 	}
-	// Retroactively encrypt existing managed library files & thumbnails with Post-Quantum ML-KEM-1024 (LUMAV3)
-	go srv.MigrateLibraryToPQ()
+	// Retroactively encrypt existing managed library files & thumbnails with Post-Quantum ML-KEM-1024 (LUMAV3),
+	// then pre-transcode PQ-encrypted HLS ABR segments for existing videos in the background.
+	go func() {
+		srv.MigrateLibraryToPQ()
+		srv.StartHLSPrecacher()
+	}()
 
 	addr := fmt.Sprintf("%s:%d", *host, activePort)
 	if *host == "0.0.0.0" {

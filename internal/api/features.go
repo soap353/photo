@@ -595,6 +595,7 @@ func (s *Server) permanentDeleteAsset(id string) {
 		return
 	}
 	_, _ = s.db.Exec(`DELETE FROM assets WHERE id = ?`, id)
+	s.removeHLSCache(id)
 	if !extID.Valid || extID.String == "" {
 		_ = os.Remove(storagePath)
 		s.ingestor.RemoveMirroredFile(storagePath)

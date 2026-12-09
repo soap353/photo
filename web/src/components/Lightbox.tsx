@@ -87,6 +87,10 @@ export function Lightbox({
   const [videoFallback, setVideoFallback] = useState(false)
   const [hlsDisabled, setHlsDisabled] = useState(false)
   const [videoReady, setVideoReady] = useState(false)
+  const [videoPlaying, setVideoPlaying] = useState(false)
+  const [videoControlsHidden, setVideoControlsHidden] = useState(false)
+  const videoIdleTimerRef = useRef<number | null>(null)
+  const lastVideoMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
   const videoZoomCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const vidZoomAnimRef = useRef<{
     curZ: number
@@ -621,6 +625,8 @@ export function Lightbox({
     setHlsDisabled(false)
     setVideoFallback(false)
     setVideoReady(false)
+    setVideoPlaying(false)
+    setVideoControlsHidden(false)
     setImgFallback(false)
     applyImgTransform(1, 0, 0, false)
     setZoom(1)
@@ -650,7 +656,48 @@ export function Lightbox({
     return onFirstVideoFrame(v, () => setVideoReady(true))
   }, [index, videoFallback, hlsDisabled, playLive, mode360])
 
-  // Adaptive Bitrate HLS playback (2-second segments, seamless 1080p <-> 720p <-> 480p switching with zero cutout)
+  // Fade away both Lightbox chrome and video player controls after 3s of uninterrupted playback
+  const scheduleVideoControlFade = () => {
+    if (videoIdleTimerRef.current !== null) {
+      window.clearTimeout(videoIdleTimerRef.current)
+      videoIdleTimerRef.current = null
+    }
+    if (!asset || asset.kind !== 'video' || mode360 || !videoPlaying) return
+    videoIdleTimerRef.current = window.setTimeout(() => {
+      videoIdleTimerRef.current = null
+      setVideoControlsHidden(true)
+      setUiHidden(true)
+    }, 3000)
+  }
+
+  const wakeVideoControls = () => {
+    if (videoControlsHidden) setVideoControlsHidden(false)
+    if (uiHidden && zoom <= 1 && !slideshow) setUiHidden(false)
+    scheduleVideoControlFade()
+  }
+
+  useEffect(() => {
+    if (asset?.kind !== 'video' || mode360 || !videoPlaying) {
+      if (videoIdleTimerRef.current !== null) {
+        window.clearTimeout(videoIdleTimerRef.current)
+        videoIdleTimerRef.current = null
+      }
+      setVideoControlsHidden(false)
+      if (asset?.kind === 'video' && !videoPlaying && zoom <= 1 && !slideshow) {
+        setUiHidden(false)
+      }
+      return
+    }
+    scheduleVideoControlFade()
+    return () => {
+      if (videoIdleTimerRef.current !== null) {
+        window.clearTimeout(videoIdleTimerRef.current)
+        videoIdleTimerRef.current = null
+      }
+    }
+  }, [asset?.id, asset?.kind, mode360, videoPlaying, zoom, slideshow])
+
+  // Adaptive Bitrate HLS playback (2-second segments, seamless 1080p <-> 720p <-> 480p <-> 360p switching)
   useEffect(() => {
     if (!useHLS || !asset) return
     const v = activeVideoRef.current
@@ -659,6 +706,8 @@ export function Lightbox({
 
     let settled = false
     let mediaRecoveries = 0
+    let capLiftTimer: number | null = null
+    let lastStepDownAt = 0
     const markReady = () => {
       settled = true
       if (watchdog !== null) {
@@ -671,18 +720,21 @@ export function Lightbox({
     v.addEventListener('canplay', onReady)
     v.addEventListener('playing', onReady)
 
-    // Fast (<3s) automatic fallback to direct /file if HLS ever stalls or fails to produce a first frame
+    // Fallback to direct /file only if HLS fails to decode a first frame within 8s
     let watchdog: number | null = window.setTimeout(() => {
       watchdog = null
       if (!settled && v.readyState < 2) {
         setHlsDisabled(true)
       }
-    }, 3000)
+    }, 8000)
 
     if (Hls.isSupported()) {
       const hls = new Hls({
         startLevel: -1,
-        abrEwmaDefaultEstimate: 6_000_000,
+        // Start fast at ~480p for instant first frame, then ramp up to 720p/1080p on segment 1 if bandwidth allows
+        abrEwmaDefaultEstimate: 1_200_000,
+        abrEwmaFastVoD: 1.5,
+        abrEwmaSlowVoD: 3.0,
         abrBandWidthFactor: 0.85,
         abrBandWidthUpFactor: 0.7,
         maxBufferLength: 14,
@@ -690,35 +742,61 @@ export function Lightbox({
         backBufferLength: 10,
         manifestLoadPolicy: {
           default: {
-            maxTimeToFirstByteMs: 3000,
-            maxLoadTimeMs: 4000,
+            maxTimeToFirstByteMs: 4000,
+            maxLoadTimeMs: 5000,
             timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
             errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
           },
         },
         playlistLoadPolicy: {
           default: {
-            maxTimeToFirstByteMs: 3000,
-            maxLoadTimeMs: 4000,
+            maxTimeToFirstByteMs: 4000,
+            maxLoadTimeMs: 5000,
             timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
             errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
           },
         },
         fragLoadPolicy: {
           default: {
-            maxTimeToFirstByteMs: 4000,
-            maxLoadTimeMs: 8000,
+            maxTimeToFirstByteMs: 6000,
+            maxLoadTimeMs: 12000,
             timeoutRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 500 },
             errorRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 500 },
           },
         },
       })
+
+      // Immediately step down resolution/bitrate when playback hits the end of its buffer
+      const stepDownOnStall = () => {
+        const now = Date.now()
+        if (now - lastStepDownAt < 1800) return
+        const cur = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel
+        if (cur > 0) {
+          lastStepDownAt = now
+          const target = cur - 1
+          hls.nextLoadLevel = target
+          hls.autoLevelCapping = target
+          if (capLiftTimer !== null) window.clearTimeout(capLiftTimer)
+          capLiftTimer = window.setTimeout(() => {
+            capLiftTimer = null
+            hls.autoLevelCapping = -1
+          }, 6000)
+        }
+      }
+      const onWaiting = () => {
+        if (settled && !v.paused && !v.ended) stepDownOnStall()
+      }
+      v.addEventListener('waiting', onWaiting)
+
       hls.loadSource(hlsUrl)
       hls.attachMedia(v)
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         void v.play().catch(() => {})
       })
       hls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+          stepDownOnStall()
+        }
         if (!data.fatal) return
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 1) {
           mediaRecoveries++
@@ -731,9 +809,11 @@ export function Lightbox({
       })
       return () => {
         if (watchdog !== null) window.clearTimeout(watchdog)
+        if (capLiftTimer !== null) window.clearTimeout(capLiftTimer)
         v.removeEventListener('loadeddata', onReady)
         v.removeEventListener('canplay', onReady)
         v.removeEventListener('playing', onReady)
+        v.removeEventListener('waiting', onWaiting)
         hls.destroy()
       }
     }
@@ -768,17 +848,25 @@ export function Lightbox({
     }
   }, [asset?.id, asset?.kind, currentFileUrl, isVault])
 
-  // Pre-buffer only the next video (+1) after a short delay so the active video/UI gets 100% bandwidth on open
+  // Pre-warm the next video's HLS segment 0 in the background so swiping to it starts instantaneously
   useEffect(() => {
     const nextAsset = assets[index + 1]
     if (!nextAsset || nextAsset.kind !== 'video') {
       syncVideoPrebuffers([])
       return
     }
+    const ctrl = new AbortController()
     const t = window.setTimeout(() => {
-      syncVideoPrebuffers([`/api/assets/${nextAsset.id}/file`])
+      if (nextAsset.durationSec >= 2 && !nextAsset.is360) {
+        void fetch(`/api/assets/${nextAsset.id}/hls/seg/480p/0.ts`, { signal: ctrl.signal }).catch(() => {})
+      } else {
+        syncVideoPrebuffers([`/api/assets/${nextAsset.id}/file`])
+      }
     }, 500)
-    return () => window.clearTimeout(t)
+    return () => {
+      window.clearTimeout(t)
+      ctrl.abort()
+    }
   }, [index, assets])
 
   function fillSlideshowQueue(currentIdx: number) {
@@ -1702,7 +1790,14 @@ export function Lightbox({
                       <div
                         ref={activeVideoBoxRef}
                         className="relative w-full h-full flex items-center justify-center"
-                        style={{ cursor: zoom > 1 ? 'grab' : undefined }}
+                        style={{ cursor: videoControlsHidden ? 'none' : zoom > 1 ? 'grab' : undefined }}
+                        onMouseMove={(e) => {
+                          if (Math.hypot(e.clientX - lastVideoMoveRef.current.x, e.clientY - lastVideoMoveRef.current.y) > 4) {
+                            lastVideoMoveRef.current = { x: e.clientX, y: e.clientY }
+                            wakeVideoControls()
+                          }
+                        }}
+                        onTouchStart={() => wakeVideoControls()}
                         onClick={(e) => {
                           if (e.target === e.currentTarget && zoom <= 1 && !didDrag.current) onClose()
                         }}
@@ -1727,27 +1822,37 @@ export function Lightbox({
                                 : currentFileUrl || `/api/assets/${slideAsset.id}/file`
                           }
                           preload="auto"
-                          controls
+                          controls={!videoControlsHidden}
                           autoPlay
                           playsInline
                           onLoadedData={() => setVideoReady(true)}
                           onCanPlay={() => setVideoReady(true)}
+                          onPlay={() => setVideoPlaying(true)}
+                          onPlaying={() => setVideoPlaying(true)}
+                          onPause={() => {
+                            setVideoPlaying(false)
+                            setVideoControlsHidden(false)
+                          }}
                           onClick={(e) => {
                             if (didDrag.current) return
                             const rect = e.currentTarget.getBoundingClientRect()
                             const y = e.clientY - rect.top
-                            if (y >= rect.height - 56) return
+                            if (!videoControlsHidden && y >= rect.height - 56) return
                             if (
                               zoom <= 1 &&
-                              isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height, 56)
+                              isClickOutsideRenderedMedia(e, e.currentTarget.videoWidth || slideAsset.width, e.currentTarget.videoHeight || slideAsset.height, videoControlsHidden ? 0 : 56)
                             ) {
                               e.preventDefault()
                               onClose()
+                            } else if (videoControlsHidden) {
+                              wakeVideoControls()
                             } else {
                               setUiHidden((v) => !v)
                             }
                           }}
                           onEnded={() => {
+                            setVideoPlaying(false)
+                            setVideoControlsHidden(false)
                             if (slideshow && !slideshowPaused) advanceSlideshow()
                           }}
                           onError={() => {

@@ -36,6 +36,10 @@ type Server struct {
 	vaultMu     sync.RWMutex
 	vaultKeys   map[string]*media.VaultKey
 	masterPQ    *media.VaultKey
+	hlsMu       sync.Mutex
+	hlsQueued   map[string]bool
+	hlsQueue    chan string
+	hlsOnce     sync.Once
 }
 
 func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thumbs *media.ThumbPool, scanner *media.ExternalScanner, port int, webFS fs.FS, buildCommit ...string) *Server {
@@ -61,6 +65,8 @@ func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thum
 		events:      newEventHub(),
 		buildCommit: commit,
 		masterPQ:    masterPQ,
+		hlsQueued:   make(map[string]bool),
+		hlsQueue:    make(chan string, 512),
 	}
 	if thumbs != nil {
 		thumbs.SetOnDone(s.notifyChange)

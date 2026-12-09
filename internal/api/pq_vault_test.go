@@ -510,4 +510,26 @@ func TestHLSMasterAndVariantPlaylists(t *testing.T) {
 	if rSeg1.Code != 200 || rSeg1.Body.Len() < 1024 || rSeg1.Body.Bytes()[0] != 0x47 {
 		t.Fatalf("seg1 failed: status=%d len=%d", rSeg1.Code, rSeg1.Body.Len())
 	}
+
+	// Verify background PQ-encrypted HLS pre-transcoder creates encrypted disk cache and serves it cleanly
+	srv.precacheVideoHLS("v2")
+	cacheDir := srv.hlsCacheDir("v2")
+	if _, err := os.Stat(filepath.Join(cacheDir, ".done")); err != nil {
+		t.Fatalf("expected .done marker after precacheVideoHLS: %v", err)
+	}
+	seg0Disk, err := os.ReadFile(filepath.Join(cacheDir, "480p", "0.ts.lumaenc"))
+	if err != nil || !bytes.HasPrefix(seg0Disk, []byte("LUMAV3")) {
+		t.Fatalf("expected LUMAV3 PQ-encrypted cached segment, err=%v", err)
+	}
+	globalHLSCache.Clear()
+	rCachedPl := httptest.NewRecorder()
+	h.ServeHTTP(rCachedPl, httptest.NewRequest("GET", "/api/assets/v2/hls/variant/480p.m3u8", nil))
+	if rCachedPl.Code != 200 || !bytes.Contains(rCachedPl.Body.Bytes(), []byte("../seg/480p/0.ts")) {
+		t.Fatalf("cached variant playlist failed: status=%d body=%s", rCachedPl.Code, rCachedPl.Body.String())
+	}
+	rCachedSeg := httptest.NewRecorder()
+	h.ServeHTTP(rCachedSeg, httptest.NewRequest("GET", "/api/assets/v2/hls/seg/480p/0.ts", nil))
+	if rCachedSeg.Code != 200 || rCachedSeg.Body.Len() < 1024 || rCachedSeg.Body.Bytes()[0] != 0x47 {
+		t.Fatalf("cached seg0 failed: status=%d len=%d", rCachedSeg.Code, rCachedSeg.Body.Len())
+	}
 }
