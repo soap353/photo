@@ -316,10 +316,13 @@ func (s *Server) handleServeVideoTrack(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Action   string   `json:"action"` // favorite | unfavorite | trash | album | tag
-		AssetIDs []string `json:"assetIds"`
-		AlbumID  string   `json:"albumId"`
-		Tag      string   `json:"tag"`
+		Action        string   `json:"action"` // favorite | unfavorite | trash | album | tag | shift_time | rename
+		AssetIDs      []string `json:"assetIds"`
+		AlbumID       string   `json:"albumId"`
+		Tag           string   `json:"tag"`
+		OffsetMinutes int      `json:"offsetMinutes"`
+		SetDate       string   `json:"setDate"`
+		Pattern       string   `json:"pattern"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -365,19 +368,88 @@ func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 			_, _ = tx.Exec(`INSERT OR IGNORE INTO album_assets(album_id, asset_id) VALUES (?, ?)`, body.AlbumID, id)
 		}
 	case "tag":
-		name := strings.TrimSpace(body.Tag)
-		if name == "" {
+		raw := strings.TrimSpace(body.Tag)
+		if raw == "" {
 			writeErr(w, http.StatusBadRequest, "tag required")
 			return
 		}
-		var tagID string
-		err := tx.QueryRow(`SELECT id FROM tags WHERE LOWER(name) = LOWER(?)`, name).Scan(&tagID)
-		if errors.Is(err, sql.ErrNoRows) {
-			tagID = auth.RandomToken(8)
-			_, _ = tx.Exec(`INSERT INTO tags(id, name) VALUES (?, ?)`, tagID, name)
+		// Support comma-separated bulk tags in a single step
+		parts := strings.Split(raw, ",")
+		for _, p := range parts {
+			name := strings.TrimSpace(p)
+			if name == "" {
+				continue
+			}
+			var tagID string
+			err := tx.QueryRow(`SELECT id FROM tags WHERE LOWER(name) = LOWER(?)`, name).Scan(&tagID)
+			if errors.Is(err, sql.ErrNoRows) {
+				tagID = auth.RandomToken(8)
+				_, _ = tx.Exec(`INSERT INTO tags(id, name) VALUES (?, ?)`, tagID, name)
+			}
+			for _, id := range body.AssetIDs {
+				_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_tags(asset_id, tag_id) VALUES (?, ?)`, id, tagID)
+			}
 		}
+	case "shift_time":
+		var fixedTime time.Time
+		if body.SetDate != "" {
+			for _, layout := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02"} {
+				if parsed, pErr := time.ParseInLocation(layout, strings.TrimSpace(body.SetDate), time.Local); pErr == nil {
+					fixedTime = parsed.UTC()
+					break
+				}
+			}
+			if fixedTime.IsZero() {
+				writeErr(w, http.StatusBadRequest, "invalid setDate")
+				return
+			}
+		}
+		delta := time.Duration(body.OffsetMinutes) * time.Minute
 		for _, id := range body.AssetIDs {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_tags(asset_id, tag_id) VALUES (?, ?)`, id, tagID)
+			if !fixedTime.IsZero() {
+				_, _ = tx.Exec(`UPDATE assets SET taken_at = ? WHERE id = ?`, fixedTime, id)
+			} else if delta != 0 {
+				var cur time.Time
+				if tx.QueryRow(`SELECT taken_at FROM assets WHERE id = ?`, id).Scan(&cur) == nil {
+					_, _ = tx.Exec(`UPDATE assets SET taken_at = ? WHERE id = ?`, cur.Add(delta).UTC(), id)
+				}
+			}
+		}
+	case "rename":
+		pat := strings.TrimSpace(body.Pattern)
+		if pat == "" {
+			writeErr(w, http.StatusBadRequest, "pattern required")
+			return
+		}
+		padWidth := 3
+		if len(body.AssetIDs) >= 1000 {
+			padWidth = 4
+		}
+		hasCounter := strings.Contains(pat, "{n}") || strings.Contains(pat, "{0n}")
+		hasName := strings.Contains(pat, "{name}")
+		for idx, id := range body.AssetIDs {
+			var origName string
+			var takenAt time.Time
+			if tx.QueryRow(`SELECT orig_name, taken_at FROM assets WHERE id = ?`, id).Scan(&origName, &takenAt) != nil {
+				continue
+			}
+			ext := filepath.Ext(origName)
+			base := strings.TrimSuffix(origName, ext)
+			newName := pat
+			newName = strings.ReplaceAll(newName, "{name}", base)
+			newName = strings.ReplaceAll(newName, "{date}", takenAt.Local().Format("2006-01-02"))
+			newName = strings.ReplaceAll(newName, "{0n}", fmt.Sprintf("%0*d", padWidth, idx+1))
+			newName = strings.ReplaceAll(newName, "{n}", strconv.Itoa(idx+1))
+			if !hasCounter && !hasName && len(body.AssetIDs) > 1 {
+				newName = fmt.Sprintf("%s_%0*d", newName, padWidth, idx+1)
+			}
+			if filepath.Ext(newName) == "" && ext != "" {
+				newName += ext
+			}
+			newName = filepath.Base(strings.TrimSpace(newName))
+			if newName != "" && newName != "." {
+				_, _ = tx.Exec(`UPDATE assets SET orig_name = ? WHERE id = ?`, newName, id)
+			}
 		}
 	default:
 		writeErr(w, http.StatusBadRequest, "unknown batch action")

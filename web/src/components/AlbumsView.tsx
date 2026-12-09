@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  CalendarClock,
   CheckSquare,
   Download,
   FolderMinus,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react'
 import { Album, api, Asset } from '../api'
 import { OriginRect } from './Lightbox'
+import { BatchEditModal } from './BatchEditPopover'
 import { MediaTile } from './MediaTile'
 import { useDragBoxSelect } from '../hooks/useDragBoxSelect'
 import { useGridReorder } from '../hooks/useGridReorder'
@@ -64,6 +66,7 @@ export function AlbumsView({
   const [editName, setEditName] = useState('')
   const [editPassword, setEditPassword] = useState('')
   const [savingOptions, setSavingOptions] = useState(false)
+  const [showBatchEdit, setShowBatchEdit] = useState(false)
 
   const [activeAlbum, setActiveAlbum] = useState<Album | null>(null)
   const [albumAssets, setAlbumAssets] = useState<Asset[]>([])
@@ -564,11 +567,32 @@ export function AlbumsView({
         )}
 
         {/* Album Batch Action Bar */}
+        {showBatchEdit && selectMode && (
+          <BatchEditModal
+            selectedAssets={albumAssets.filter((a) => selectedIds.has(a.id))}
+            onClose={() => setShowBatchEdit(false)}
+            onError={onToast}
+            onDone={async (msg) => {
+              onToast(msg)
+              setShowBatchEdit(false)
+              setSelectMode(false)
+              setSelectedIds(new Set())
+              const res = await api.getAlbumAssets(activeAlbum.id)
+              setActiveAlbum(res.album)
+              setAlbumAssets(res.assets)
+              onRefresh()
+            }}
+          />
+        )}
         {selectMode && selectedIds.size > 0 && (
           <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 glass-strong px-4 py-2.5 flex items-center gap-4 text-xs shadow-2xl max-w-[calc(100vw-1.5rem)] overflow-x-auto">
             <span className="font-semibold whitespace-nowrap">{selectedIds.size} selected</span>
             <button onClick={() => runAlbumBatch('favorite')} title="Favorite" className="btn-plain p-1">
               <Heart className="w-4 h-4" />
+            </button>
+            <button onClick={() => setShowBatchEdit(true)} title="Fix Time / Rename / Bulk Tag" className="btn-plain p-1 inline-flex items-center gap-1 whitespace-nowrap">
+              <CalendarClock className="w-4 h-4" />
+              <span className="hidden sm:inline">Edit Info</span>
             </button>
             <button onClick={() => runAlbumBatch('zip')} title="Download ZIP" className="btn-plain p-1">
               <Download className="w-4 h-4" />

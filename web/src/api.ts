@@ -144,8 +144,15 @@ export const api = {
     req<Asset>(`/api/assets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteAsset: (id: string) => req<{ ok: boolean }>(`/api/assets/${id}`, { method: 'DELETE' }),
 
-  batchAssets: (body: { action: string; assetIds: string[]; albumId?: string; tag?: string }) =>
-    req<{ affected: number }>('/api/assets/batch', { method: 'POST', body: JSON.stringify(body) }),
+  batchAssets: (body: {
+    action: string
+    assetIds: string[]
+    albumId?: string
+    tag?: string
+    offsetMinutes?: number
+    setDate?: string
+    pattern?: string
+  }) => req<{ affected: number }>('/api/assets/batch', { method: 'POST', body: JSON.stringify(body) }),
 
   downloadBatchZip: async (assetIds: string[]) => {
     const res = await fetch('/api/assets/batch/zip', {

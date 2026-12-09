@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import {
+  CalendarClock,
   CheckSquare,
   ChevronDown,
   Download,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react'
 import { Album, api, AppSettings, Asset, DiskStats, StatusResponse } from './api'
 import { AuthGate } from './components/AuthGate'
+import { BatchEditModal } from './components/BatchEditPopover'
 import { Lightbox, OriginRect } from './components/Lightbox'
 import { enqueueRemoteSmallFiles, setRemotePreloadPaused } from './utils/mediaCache'
 import { useDragBoxSelect } from './hooks/useDragBoxSelect'
@@ -164,7 +166,7 @@ function LumaApp() {
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null)
-  const [batchPicker, setBatchPicker] = useState<'album' | 'tag' | null>(null)
+  const [batchPicker, setBatchPicker] = useState<'album' | 'tag' | 'edit' | null>(null)
   const [batchTagInput, setBatchTagInput] = useState('')
 
   const [lightbox, setLightbox] = useState<{ assets: Asset[]; index: number; originRect?: OriginRect; isVault?: boolean } | null>(null)
@@ -1229,6 +1231,9 @@ function LumaApp() {
           <button onClick={() => setBatchPicker((p) => (p === 'tag' ? null : 'tag'))} className="btn-plain inline-flex items-center gap-1">
             <Tag className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span className="hidden sm:inline">Tag</span>
           </button>
+          <button onClick={() => setBatchPicker((p) => (p === 'edit' ? null : 'edit'))} className="btn-plain inline-flex items-center gap-1">
+            <CalendarClock className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span className="hidden sm:inline">Edit Info</span>
+          </button>
           <button onClick={() => runBatch('favorite')} className="btn-plain inline-flex items-center gap-1">
             <Heart className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> <span className="hidden sm:inline">Favorite</span>
           </button>
@@ -1245,7 +1250,19 @@ function LumaApp() {
       )}
 
       {/* Batch Album / Tag Popover */}
-      {batchPicker && selectMode && (
+      {batchPicker === 'edit' && selectMode && (
+        <BatchEditModal
+          selectedAssets={mediaAssets.filter((a) => selectedIds.has(a.id))}
+          onClose={() => setBatchPicker(null)}
+          onError={showToast}
+          onDone={(msg) => {
+            showToast(msg)
+            exitSelectMode()
+            void loadLibrary()
+          }}
+        />
+      )}
+      {(batchPicker === 'album' || batchPicker === 'tag') && selectMode && (
         <div className="fixed bottom-16 sm:bottom-20 left-1/2 -translate-x-1/2 z-50 glass-strong p-4 w-64 max-w-[calc(100vw-2rem)] space-y-2.5 text-xs">
           {batchPicker === 'album' ? (
             <>

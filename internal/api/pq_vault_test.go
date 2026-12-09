@@ -388,3 +388,70 @@ func TestCameraRawUploadThumbnailAndViewing(t *testing.T) {
 		t.Fatalf("GET /file?download=1 mismatch: status=%d len=%d want %d", rDl.Code, rDl.Body.Len(), len(rawBytes))
 	}
 }
+
+func TestBatchShiftTimeRenameAndMultiTag(t *testing.T) {
+	dir := t.TempDir()
+	conn, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer conn.Close()
+
+	authMgr := auth.New(conn, true)
+	thumbs := media.NewThumbPool(conn, dir, 1)
+	defer thumbs.Close()
+	ing := media.NewIngestor(conn, dir, thumbs)
+	scanner := media.NewExternalScanner(conn, ing)
+	fakeFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}
+	srv := NewServer(conn, authMgr, ing, thumbs, scanner, 8080, fakeFS)
+	h := srv.Handler()
+
+	for _, id := range []string{"b1", "b2"} {
+		_, err := conn.Exec(`
+			INSERT INTO assets (id, sha256, orig_name, storage_path, mime, kind, size_bytes, width, height, taken_at, created_at, batch_ts, batch_seq, custom_order)
+			VALUES (?, ?, ?, ?, 'image/jpeg', 'image', 10, 100, 100, '2026-06-01T12:00:00Z', '2026-06-01T12:00:00Z', 1000, 0, 1000)
+		`, id, "sha-"+id, id+".jpg", filepath.Join(dir, id+".jpg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Shift timestamps by +180 minutes (+3 hours)
+	r1 := httptest.NewRecorder()
+	h.ServeHTTP(r1, httptest.NewRequest("POST", "/api/assets/batch", bytes.NewBufferString(`{"action":"shift_time","assetIds":["b1","b2"],"offsetMinutes":180}`)))
+	if r1.Code != 200 {
+		t.Fatalf("shift_time status=%d %s", r1.Code, r1.Body.String())
+	}
+	var shifted time.Time
+	if err := conn.QueryRow(`SELECT taken_at FROM assets WHERE id = 'b1'`).Scan(&shifted); err != nil {
+		t.Fatal(err)
+	}
+	if shifted.UTC().Hour() != 15 {
+		t.Fatalf("expected hour 15 UTC after +3h shift, got %v", shifted.UTC())
+	}
+
+	// 2. Bulk rename with pattern
+	r2 := httptest.NewRecorder()
+	h.ServeHTTP(r2, httptest.NewRequest("POST", "/api/assets/batch", bytes.NewBufferString(`{"action":"rename","assetIds":["b1","b2"],"pattern":"Tokyo_{0n}"}`)))
+	if r2.Code != 200 {
+		t.Fatalf("rename status=%d %s", r2.Code, r2.Body.String())
+	}
+	var n1, n2 string
+	_ = conn.QueryRow(`SELECT orig_name FROM assets WHERE id = 'b1'`).Scan(&n1)
+	_ = conn.QueryRow(`SELECT orig_name FROM assets WHERE id = 'b2'`).Scan(&n2)
+	if n1 != "Tokyo_001.jpg" || n2 != "Tokyo_002.jpg" {
+		t.Fatalf("rename mismatch: got %q, %q", n1, n2)
+	}
+
+	// 3. Comma-separated multi-tag in one step
+	r3 := httptest.NewRecorder()
+	h.ServeHTTP(r3, httptest.NewRequest("POST", "/api/assets/batch", bytes.NewBufferString(`{"action":"tag","assetIds":["b1","b2"],"tag":"japan, summer"}`)))
+	if r3.Code != 200 {
+		t.Fatalf("tag status=%d %s", r3.Code, r3.Body.String())
+	}
+	var tagCnt int
+	_ = conn.QueryRow(`SELECT COUNT(*) FROM asset_tags WHERE asset_id = 'b1'`).Scan(&tagCnt)
+	if tagCnt != 2 {
+		t.Fatalf("expected 2 tags on b1, got %d", tagCnt)
+	}
+}
