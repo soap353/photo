@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CalendarClock, Pencil, Tag } from 'lucide-react'
+import { Pencil, Tag } from 'lucide-react'
 import { api, Asset } from '../api'
 
 interface Props {
@@ -9,51 +9,18 @@ interface Props {
   onClose: () => void
 }
 
-type Mode = 'time' | 'rename' | 'tag'
+type Mode = 'rename' | 'tag'
 
 export function BatchEditModal({ selectedAssets, onDone, onError, onClose }: Props) {
-  const [mode, setMode] = useState<Mode>('time')
-  const [shiftHours, setShiftHours] = useState('0')
-  const [shiftMins, setShiftMins] = useState('0')
-  const [setDate, setSetDate] = useState('')
+  const [mode, setMode] = useState<Mode>('rename')
   const [renamePattern, setRenamePattern] = useState('Photo_{0n}')
   const [tagInput, setTagInput] = useState('')
   const [saving, setSaving] = useState(false)
 
   const ids = selectedAssets.map((a) => a.id)
 
-  async function applyTimeShift(offsetMinutes?: number, exactDate?: string) {
-    setSaving(true)
-    try {
-      await api.batchAssets({
-        action: 'shift_time',
-        assetIds: ids,
-        offsetMinutes,
-        setDate: exactDate,
-      })
-      onDone(exactDate ? `Updated date for ${ids.length} item(s)` : `Shifted timestamps for ${ids.length} item(s)`)
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to update timestamps')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (mode === 'time') {
-      if (setDate.trim()) {
-        await applyTimeShift(undefined, setDate.trim())
-        return
-      }
-      const totalMins = Math.round((Number(shiftHours) || 0) * 60 + (Number(shiftMins) || 0))
-      if (totalMins === 0) {
-        onError('Enter a time offset or pick a date')
-        return
-      }
-      await applyTimeShift(totalMins)
-      return
-    }
     if (mode === 'rename') {
       const pat = renamePattern.trim()
       if (!pat) return
@@ -112,7 +79,6 @@ export function BatchEditModal({ selectedAssets, onDone, onError, onClose }: Pro
         <div className="flex gap-2 border-b pb-2" style={{ borderColor: 'var(--line-color)' }}>
           {(
             [
-              ['time', 'Fix Time', CalendarClock],
               ['rename', 'Rename', Pencil],
               ['tag', 'Bulk Tag', Tag],
             ] as const
@@ -128,74 +94,6 @@ export function BatchEditModal({ selectedAssets, onDone, onError, onClose }: Pro
             </button>
           ))}
         </div>
-
-        {mode === 'time' && (
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                Quick timezone / date shift:
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {[
-                  ['-1d', -1440],
-                  ['-3h', -180],
-                  ['-1h', -60],
-                  ['+1h', 60],
-                  ['+3h', 180],
-                  ['+1d', 1440],
-                ].map(([lbl, mins]) => (
-                  <button
-                    key={lbl}
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void applyTimeShift(Number(mins))}
-                    className="btn-plain px-2 py-1 font-mono rounded-md"
-                    style={{ background: 'var(--pill-active)' }}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <label className="space-y-1">
-                <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  Shift Hours (±)
-                </span>
-                <input
-                  type="number"
-                  value={shiftHours}
-                  onChange={(e) => setShiftHours(e.target.value)}
-                  className="glass-input w-full px-2.5 py-1.5 text-base sm:text-xs outline-none"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  Shift Minutes (±)
-                </span>
-                <input
-                  type="number"
-                  value={shiftMins}
-                  onChange={(e) => setShiftMins(e.target.value)}
-                  className="glass-input w-full px-2.5 py-1.5 text-base sm:text-xs outline-none"
-                />
-              </label>
-            </div>
-
-            <label className="block space-y-1 pt-1">
-              <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                Or set exact date & time (optional):
-              </span>
-              <input
-                type="datetime-local"
-                value={setDate}
-                onChange={(e) => setSetDate(e.target.value)}
-                className="glass-input w-full px-2.5 py-1.5 text-base sm:text-xs outline-none"
-              />
-            </label>
-          </div>
-        )}
 
         {mode === 'rename' && (
           <div className="space-y-2.5">

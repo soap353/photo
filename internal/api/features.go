@@ -316,13 +316,11 @@ func (s *Server) handleServeVideoTrack(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Action        string   `json:"action"` // favorite | unfavorite | trash | album | tag | shift_time | rename
-		AssetIDs      []string `json:"assetIds"`
-		AlbumID       string   `json:"albumId"`
-		Tag           string   `json:"tag"`
-		OffsetMinutes int      `json:"offsetMinutes"`
-		SetDate       string   `json:"setDate"`
-		Pattern       string   `json:"pattern"`
+		Action   string   `json:"action"` // favorite | unfavorite | trash | album | tag | rename
+		AssetIDs []string `json:"assetIds"`
+		AlbumID  string   `json:"albumId"`
+		Tag      string   `json:"tag"`
+		Pattern  string   `json:"pattern"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -388,31 +386,6 @@ func (s *Server) handleBatchAssets(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, id := range body.AssetIDs {
 				_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_tags(asset_id, tag_id) VALUES (?, ?)`, id, tagID)
-			}
-		}
-	case "shift_time":
-		var fixedTime time.Time
-		if body.SetDate != "" {
-			for _, layout := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02"} {
-				if parsed, pErr := time.ParseInLocation(layout, strings.TrimSpace(body.SetDate), time.Local); pErr == nil {
-					fixedTime = parsed.UTC()
-					break
-				}
-			}
-			if fixedTime.IsZero() {
-				writeErr(w, http.StatusBadRequest, "invalid setDate")
-				return
-			}
-		}
-		delta := time.Duration(body.OffsetMinutes) * time.Minute
-		for _, id := range body.AssetIDs {
-			if !fixedTime.IsZero() {
-				_, _ = tx.Exec(`UPDATE assets SET taken_at = ? WHERE id = ?`, fixedTime, id)
-			} else if delta != 0 {
-				var cur time.Time
-				if tx.QueryRow(`SELECT taken_at FROM assets WHERE id = ?`, id).Scan(&cur) == nil {
-					_, _ = tx.Exec(`UPDATE assets SET taken_at = ? WHERE id = ?`, cur.Add(delta).UTC(), id)
-				}
 			}
 		}
 	case "rename":

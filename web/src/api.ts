@@ -149,8 +149,6 @@ export const api = {
     assetIds: string[]
     albumId?: string
     tag?: string
-    offsetMinutes?: number
-    setDate?: string
     pattern?: string
   }) => req<{ affected: number }>('/api/assets/batch', { method: 'POST', body: JSON.stringify(body) }),
 

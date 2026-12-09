@@ -389,7 +389,7 @@ func TestCameraRawUploadThumbnailAndViewing(t *testing.T) {
 	}
 }
 
-func TestBatchShiftTimeRenameAndMultiTag(t *testing.T) {
+func TestBatchRenameAndMultiTag(t *testing.T) {
 	dir := t.TempDir()
 	conn, err := db.Open(dir)
 	if err != nil {
@@ -416,21 +416,7 @@ func TestBatchShiftTimeRenameAndMultiTag(t *testing.T) {
 		}
 	}
 
-	// 1. Shift timestamps by +180 minutes (+3 hours)
-	r1 := httptest.NewRecorder()
-	h.ServeHTTP(r1, httptest.NewRequest("POST", "/api/assets/batch", bytes.NewBufferString(`{"action":"shift_time","assetIds":["b1","b2"],"offsetMinutes":180}`)))
-	if r1.Code != 200 {
-		t.Fatalf("shift_time status=%d %s", r1.Code, r1.Body.String())
-	}
-	var shifted time.Time
-	if err := conn.QueryRow(`SELECT taken_at FROM assets WHERE id = 'b1'`).Scan(&shifted); err != nil {
-		t.Fatal(err)
-	}
-	if shifted.UTC().Hour() != 15 {
-		t.Fatalf("expected hour 15 UTC after +3h shift, got %v", shifted.UTC())
-	}
-
-	// 2. Bulk rename with pattern
+	// 1. Bulk rename with pattern
 	r2 := httptest.NewRecorder()
 	h.ServeHTTP(r2, httptest.NewRequest("POST", "/api/assets/batch", bytes.NewBufferString(`{"action":"rename","assetIds":["b1","b2"],"pattern":"Tokyo_{0n}"}`)))
 	if r2.Code != 200 {
@@ -443,7 +429,7 @@ func TestBatchShiftTimeRenameAndMultiTag(t *testing.T) {
 		t.Fatalf("rename mismatch: got %q, %q", n1, n2)
 	}
 
-	// 3. Comma-separated multi-tag in one step
+	// 2. Comma-separated multi-tag in one step
 	r3 := httptest.NewRecorder()
 	h.ServeHTTP(r3, httptest.NewRequest("POST", "/api/assets/batch", bytes.NewBufferString(`{"action":"tag","assetIds":["b1","b2"],"tag":"japan, summer"}`)))
 	if r3.Code != 200 {
