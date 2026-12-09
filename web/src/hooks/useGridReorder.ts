@@ -36,6 +36,7 @@ interface Options {
  */
 export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Options) {
   const [pressingId, setPressingId] = useState<string | null>(null)
+  const pressingIdRef = useRef<string | null>(null)
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null)
   const [insertIdx, setInsertIdx] = useState<number | null>(null)
   const [partedSlot, setPartedSlot] = useState<number | null>(null)
@@ -58,6 +59,7 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
     asset: Asset
     index: number
     pointerId: number
+    pointerType: string
     startX: number
     startY: number
     el: HTMLElement
@@ -258,11 +260,53 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
     swingRef.current.raf = requestAnimationFrame(tick)
   }
 
+  function liftPending(curX: number, curY: number) {
+    const p = pendingRef.current
+    if (!p || dragRef.current) return
+    clearHoldTimers()
+    const { asset, index, el, startX, startY } = p
+    const rect = el.getBoundingClientRect()
+    const isPressed = pressingIdRef.current === asset.id
+    const scaleFix = isPressed ? 0.88 : 1
+    const img = el.querySelector('img')
+    const thumbSrc = img?.currentSrc || img?.src || null
+    const ar = asset.width > 0 && asset.height > 0 ? Math.max(0.55, Math.min(2.6, asset.width / asset.height)) : 1.333
+    const drag: ActiveDrag = {
+      asset,
+      fromIndex: index,
+      width: rect.width / scaleFix,
+      height: rect.height / scaleFix,
+      ar,
+      thumbSrc,
+      offsetX: (startX - rect.left) / scaleFix,
+      offsetY: (startY - rect.top) / scaleFix,
+      startX: curX,
+      startY: curY,
+    }
+    didReorderDragRef.current = true
+    dragRef.current = drag
+    ptrRef.current = { x: curX, y: curY, lastX: curX, vx: 0 }
+    swingRef.current = { angle: 0, vel: 0, scale: scaleFix, scaleVel: 0, raf: null }
+    pressingIdRef.current = null
+    setPressingId(null)
+    setActiveDrag(drag)
+    if (p.pointerType !== 'mouse' && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate(14)
+      } catch {
+        // ignore
+      }
+    }
+    computeSlot(curX, curY)
+    startSwingLoop()
+  }
+
   function finishDrag(commit: boolean) {
     clearHoldTimers()
     clearPartTimer()
     stopSwingLoop()
     pendingRef.current = null
+    pressingIdRef.current = null
     setPressingId(null)
 
     const drag = dragRef.current
@@ -295,9 +339,15 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
     }
     const onPointerMove = (e: PointerEvent) => {
       if (pendingRef.current && !dragRef.current) {
-        if (Math.hypot(e.clientX - pendingRef.current.startX, e.clientY - pendingRef.current.startY) > 9) {
+        const dist = Math.hypot(e.clientX - pendingRef.current.startX, e.clientY - pendingRef.current.startY)
+        if (pendingRef.current.pointerType === 'mouse' && dist > 6) {
+          liftPending(e.clientX, e.clientY)
+          return
+        }
+        if (dist > 9) {
           clearHoldTimers()
           pendingRef.current = null
+          pressingIdRef.current = null
           setPressingId(null)
         }
         return
@@ -391,52 +441,23 @@ export function useGridReorder({ enabled, assets, gridRef, onCommitReorder }: Op
     const startX = e.clientX
     const startY = e.clientY
     clearHoldTimers()
-    pendingRef.current = { asset, index, pointerId: e.pointerId, startX, startY, el }
+    pendingRef.current = { asset, index, pointerId: e.pointerId, pointerType: e.pointerType || 'mouse', startX, startY, el }
 
     // Phase 1: immediate tactile press-in animation (pushed into the screen)
     pressTimer.current = window.setTimeout(() => {
       pressTimer.current = null
       if (pendingRef.current?.asset.id === asset.id) {
+        pressingIdRef.current = asset.id
         setPressingId(asset.id)
       }
     }, 20)
 
-    // Phase 2: lift up over all other items (snappy 180ms total hold)
+    // Phase 2: lift up over all other items (snappy 180ms total hold, or instant on mouse drag)
     liftTimer.current = window.setTimeout(() => {
       liftTimer.current = null
-      const p = pendingRef.current
-      if (!p || p.asset.id !== asset.id) return
-      const rect = p.el.getBoundingClientRect()
-      const img = p.el.querySelector('img')
-      const thumbSrc = img?.currentSrc || img?.src || null
-      const ar = asset.width > 0 && asset.height > 0 ? Math.max(0.55, Math.min(2.6, asset.width / asset.height)) : 1.333
-      const drag: ActiveDrag = {
-        asset,
-        fromIndex: index,
-        width: rect.width / 0.88,
-        height: rect.height / 0.88,
-        ar,
-        thumbSrc,
-        offsetX: (startX - rect.left) / 0.88,
-        offsetY: (startY - rect.top) / 0.88,
-        startX,
-        startY,
+      if (pendingRef.current?.asset.id === asset.id) {
+        liftPending(startX, startY)
       }
-      didReorderDragRef.current = true
-      dragRef.current = drag
-      ptrRef.current = { x: startX, y: startY, lastX: startX, vx: 0 }
-      swingRef.current = { angle: 0, vel: 0, scale: 0.88, scaleVel: 0, raf: null }
-      setPressingId(null)
-      setActiveDrag(drag)
-      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        try {
-          navigator.vibrate(14)
-        } catch {
-          // ignore
-        }
-      }
-      computeSlot(startX, startY)
-      startSwingLoop()
     }, 180)
   }
 
