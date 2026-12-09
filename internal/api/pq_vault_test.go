@@ -512,6 +512,7 @@ func TestHLSMasterAndVariantPlaylists(t *testing.T) {
 	}
 
 	// Verify background PQ-encrypted HLS pre-transcoder creates encrypted disk cache and serves it cleanly
+	srv.lastVideoActivity = 0
 	srv.precacheVideoHLS("v2")
 	cacheDir := srv.hlsCacheDir("v2")
 	if _, err := os.Stat(filepath.Join(cacheDir, ".done")); err != nil {

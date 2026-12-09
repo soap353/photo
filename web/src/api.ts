@@ -22,6 +22,7 @@ export interface Asset {
   sizeBytes: number
   storagePath: string
   hasThumb: boolean
+  hlsReady?: boolean
   liveVideoId?: string
   width: number
   height: number

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/soap353/photo/internal/auth"
@@ -259,6 +260,7 @@ func (s *Server) handleHLSVariant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
+	s.markVideoActivity()
 	id := r.PathValue("id")
 	if !s.canAccessAsset(r, id) {
 		writeErr(w, http.StatusForbidden, "album_locked")
@@ -361,7 +363,7 @@ func (s *Server) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
 }
 
 func encodeHLSSegment(parentCtx context.Context, ffmpeg, enc, inputArg string, startSec float64, rung hlsRung) ([]byte, error) {
-	args := []string{"-loglevel", "error"}
+	args := []string{"-loglevel", "error", "-threads", "2"}
 	if enc == "h264_vaapi" {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
@@ -468,8 +470,55 @@ func (s *Server) hlsCacheDir(assetID string) string {
 }
 
 func (s *Server) removeHLSCache(assetID string) {
+	s.hlsMu.Lock()
+	delete(s.hlsDone, assetID)
+	s.hlsMu.Unlock()
 	if d := s.hlsCacheDir(assetID); d != "" {
 		_ = os.RemoveAll(d)
+	}
+}
+
+func (s *Server) loadHLSDoneCache() {
+	if s.ingestor == nil {
+		return
+	}
+	root := filepath.Join(s.ingestor.DataDir(), "hls-cache")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	s.hlsMu.Lock()
+	defer s.hlsMu.Unlock()
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, e.Name(), ".done")); err == nil {
+			s.hlsDone[e.Name()] = true
+		}
+	}
+}
+
+func (s *Server) isHLSReady(assetID string) bool {
+	s.hlsMu.Lock()
+	ok := s.hlsDone[assetID]
+	s.hlsMu.Unlock()
+	return ok
+}
+
+func (s *Server) markVideoActivity() {
+	atomic.StoreInt64(&s.lastVideoActivity, time.Now().Unix())
+}
+
+// waitForIdlePlayback pauses background pre-transcoding while any client is actively streaming video
+// so FFmpeg never competes with live video playback or GPU decoding.
+func (s *Server) waitForIdlePlayback() {
+	for {
+		last := atomic.LoadInt64(&s.lastVideoActivity)
+		if last == 0 || time.Now().Unix()-last >= 12 {
+			return
+		}
+		time.Sleep(1 * time.Second)
 	}
 }
 
@@ -504,6 +553,8 @@ func (s *Server) StartHLSPrecacher() {
 	if s.thumbs == nil || s.thumbs.FFmpegPath() == "" || s.ingestor == nil {
 		return
 	}
+	// Let server boot and initial gallery browsing settle before using background CPU/GPU
+	time.Sleep(15 * time.Second)
 	s.startHLSWorker()
 	rows, err := s.db.Query(`SELECT id FROM assets WHERE deleted_at IS NULL AND kind = 'video' AND duration_sec >= 1.5 ORDER BY created_at DESC`)
 	if err != nil {
@@ -610,6 +661,7 @@ func (s *Server) precacheVideoHLS(assetID string) {
 
 	allOK := true
 	for i := len(rungs) - 1; i >= 0; i-- {
+		s.waitForIdlePlayback()
 		rung := rungs[i]
 		rungDir := filepath.Join(cacheRoot, rung.Name)
 		if _, err := os.Stat(filepath.Join(rungDir, "index.m3u8.lumaenc")); err == nil {
@@ -674,12 +726,15 @@ func (s *Server) precacheVideoHLS(assetID string) {
 	}
 	if allOK {
 		_ = os.WriteFile(doneMarker, []byte("ok"), 0o600)
+		s.hlsMu.Lock()
+		s.hlsDone[assetID] = true
+		s.hlsMu.Unlock()
 		log.Printf("HLS PQ pre-transcode complete for video %s (%d rungs)", assetID, len(rungs))
 	}
 }
 
 func encodeHLSRungToDir(ffmpeg, enc, inputArg, outDir string, rung hlsRung) error {
-	args := []string{"-loglevel", "error"}
+	args := []string{"-loglevel", "error", "-threads", "2"}
 	if enc == "h264_vaapi" {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}

@@ -36,10 +36,12 @@ type Server struct {
 	vaultMu     sync.RWMutex
 	vaultKeys   map[string]*media.VaultKey
 	masterPQ    *media.VaultKey
-	hlsMu       sync.Mutex
-	hlsQueued   map[string]bool
-	hlsQueue    chan string
-	hlsOnce     sync.Once
+	hlsMu             sync.Mutex
+	hlsQueued         map[string]bool
+	hlsDone           map[string]bool
+	hlsQueue          chan string
+	hlsOnce           sync.Once
+	lastVideoActivity int64
 }
 
 func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thumbs *media.ThumbPool, scanner *media.ExternalScanner, port int, webFS fs.FS, buildCommit ...string) *Server {
@@ -66,8 +68,10 @@ func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thum
 		buildCommit: commit,
 		masterPQ:    masterPQ,
 		hlsQueued:   make(map[string]bool),
+		hlsDone:     make(map[string]bool),
 		hlsQueue:    make(chan string, 512),
 	}
+	s.loadHLSDoneCache()
 	if thumbs != nil {
 		thumbs.SetOnDone(s.notifyChange)
 		thumbs.SetOnAssetDone(s.onThumbAssetDone)
@@ -286,6 +290,7 @@ type AssetDTO struct {
 	SizeBytes        int64          `json:"sizeBytes"`
 	StoragePath      string         `json:"storagePath"`
 	HasThumb         bool           `json:"hasThumb"`
+	HLSReady         bool           `json:"hlsReady,omitempty"`
 	LiveVideoID      string         `json:"liveVideoId,omitempty"`
 	Width            int            `json:"width"`
 	Height           int            `json:"height"`
@@ -431,6 +436,9 @@ func (s *Server) queryAssets(query string, args ...any) ([]AssetDTO, error) {
 			a.SHA256 = a.SHA256[:idx]
 		}
 		a.HasThumb = thumbPath != ""
+		if a.Kind == "video" {
+			a.HLSReady = s.isHLSReady(a.ID)
+		}
 		_ = spritePath
 		a.TakenAt = takenAt.UTC().Format(time.RFC3339)
 		a.CreatedAt = createdAt.UTC().Format(time.RFC3339)
@@ -744,6 +752,9 @@ func (s *Server) serveAssetFile(w http.ResponseWriter, r *http.Request, id strin
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
+	if strings.HasPrefix(mimeType, "video/") {
+		s.markVideoActivity()
+	}
 	isDownload := r.URL.Query().Get("download") == "1"
 	if !isDownload && media.IsRawAsset(mimeType, origName) {
 		if s.serveRawPreviewJPEG(w, r, id, storagePath, sha, createdAt) {
@@ -794,6 +805,9 @@ func (s *Server) serveAssetThumb(w http.ResponseWriter, r *http.Request, id stri
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
+	}
+	if strings.HasPrefix(mimeType, "video/") {
+		s.markVideoActivity()
 	}
 	if thumbPath != "" {
 		if media.IsVaultFile(thumbPath) {

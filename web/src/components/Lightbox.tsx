@@ -86,6 +86,9 @@ export function Lightbox({
   const slideshowQueueRef = useRef<number[]>([])
   const [videoFallback, setVideoFallback] = useState(false)
   const [hlsDisabled, setHlsDisabled] = useState(false)
+  const [forceHLS, setForceHLS] = useState(false)
+  const resumeTimeRef = useRef<number>(0)
+  const directStallTimerRef = useRef<number | null>(null)
   const [videoReady, setVideoReady] = useState(false)
   const [videoPlaying, setVideoPlaying] = useState(false)
   const [videoControlsHidden, setVideoControlsHidden] = useState(false)
@@ -623,6 +626,12 @@ export function Lightbox({
     setMode360(Boolean(assets[index]?.is360))
     stopVideoZoomLoop()
     setHlsDisabled(false)
+    setForceHLS(false)
+    resumeTimeRef.current = 0
+    if (directStallTimerRef.current !== null) {
+      window.clearTimeout(directStallTimerRef.current)
+      directStallTimerRef.current = null
+    }
     setVideoFallback(false)
     setVideoReady(false)
     setVideoPlaying(false)
@@ -647,7 +656,8 @@ export function Lightbox({
       !mode360 &&
       !playLive &&
       !hlsDisabled &&
-      asset.durationSec >= 2
+      asset.durationSec >= 2 &&
+      (asset.hlsReady || forceHLS)
   )
 
   useEffect(() => {
@@ -729,10 +739,12 @@ export function Lightbox({
     }, 8000)
 
     if (Hls.isSupported()) {
+      const startPos = resumeTimeRef.current > 0.25 ? resumeTimeRef.current : -1
       const hls = new Hls({
-        startLevel: -1,
+        startLevel: forceHLS ? 0 : -1,
+        startPosition: startPos,
         // Start fast at ~480p for instant first frame, then ramp up to 720p/1080p on segment 1 if bandwidth allows
-        abrEwmaDefaultEstimate: 1_200_000,
+        abrEwmaDefaultEstimate: forceHLS ? 600_000 : 1_200_000,
         abrEwmaFastVoD: 1.5,
         abrEwmaSlowVoD: 3.0,
         abrBandWidthFactor: 0.85,
@@ -820,6 +832,10 @@ export function Lightbox({
 
     if (v.canPlayType('application/vnd.apple.mpegurl')) {
       v.src = hlsUrl
+      if (resumeTimeRef.current > 0.25) {
+        const t = resumeTimeRef.current
+        v.addEventListener('loadedmetadata', () => { v.currentTime = t }, { once: true })
+      }
       void v.play().catch(() => {})
       return () => {
         if (watchdog !== null) window.clearTimeout(watchdog)
@@ -857,7 +873,7 @@ export function Lightbox({
     }
     const ctrl = new AbortController()
     const t = window.setTimeout(() => {
-      if (nextAsset.durationSec >= 2 && !nextAsset.is360) {
+      if (nextAsset.hlsReady && nextAsset.durationSec >= 2 && !nextAsset.is360) {
         void fetch(`/api/assets/${nextAsset.id}/hls/seg/480p/0.ts`, { signal: ctrl.signal }).catch(() => {})
       } else {
         syncVideoPrebuffers([`/api/assets/${nextAsset.id}/file`])
@@ -997,6 +1013,8 @@ export function Lightbox({
       if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current)
       if (wheelSyncTimer.current !== null) window.clearTimeout(wheelSyncTimer.current)
       if (springClearTimer.current !== null) window.clearTimeout(springClearTimer.current)
+      if (directStallTimerRef.current !== null) window.clearTimeout(directStallTimerRef.current)
+      if (videoIdleTimerRef.current !== null) window.clearTimeout(videoIdleTimerRef.current)
       clearVideoPrebuffers()
     }
   }, [])
@@ -1828,7 +1846,28 @@ export function Lightbox({
                           onLoadedData={() => setVideoReady(true)}
                           onCanPlay={() => setVideoReady(true)}
                           onPlay={() => setVideoPlaying(true)}
-                          onPlaying={() => setVideoPlaying(true)}
+                          onPlaying={() => {
+                            setVideoPlaying(true)
+                            if (directStallTimerRef.current !== null) {
+                              window.clearTimeout(directStallTimerRef.current)
+                              directStallTimerRef.current = null
+                            }
+                          }}
+                          onWaiting={(e) => {
+                            // If playing direct /file (HLS not pre-cached yet) and buffer stalls >1.2s,
+                            // switch seamlessly to lower-bitrate HLS ABR at the current timestamp.
+                            if (!useHLS && !hlsDisabled && !mode360 && !playLive && slideAsset.durationSec >= 2) {
+                              const v = e.currentTarget
+                              if (directStallTimerRef.current !== null) window.clearTimeout(directStallTimerRef.current)
+                              directStallTimerRef.current = window.setTimeout(() => {
+                                directStallTimerRef.current = null
+                                if (!v.paused && !v.ended && v.readyState < 3) {
+                                  resumeTimeRef.current = v.currentTime || 0
+                                  setForceHLS(true)
+                                }
+                              }, 1200)
+                            }
+                          }}
                           onPause={() => {
                             setVideoPlaying(false)
                             setVideoControlsHidden(false)
