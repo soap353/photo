@@ -64,6 +64,23 @@ func NewServer(db *sql.DB, authMgr *auth.Manager, ingestor *media.Ingestor, thum
 	if thumbs != nil {
 		thumbs.SetOnDone(s.notifyChange)
 		thumbs.SetOnAssetDone(s.onThumbAssetDone)
+		thumbs.SetDecryptHelper(func(assetID, storagePath string) (string, func(), error) {
+			key, _ := s.resolveAssetKey(assetID)
+			if !key.Valid() {
+				return "", func() {}, os.ErrPermission
+			}
+			tmpFile, err := os.CreateTemp(filepath.Join(ingestor.DataDir(), "tmp"), "thumbsrc-*"+filepath.Ext(strings.TrimSuffix(storagePath, ".lumaenc")))
+			if err != nil {
+				return "", func() {}, err
+			}
+			tmpPath := tmpFile.Name()
+			_ = tmpFile.Close()
+			if err := media.DecryptVaultToFilePQ(storagePath, tmpPath, key); err != nil {
+				_ = os.Remove(tmpPath)
+				return "", func() {}, err
+			}
+			return tmpPath, func() { removeFileWithRetry(tmpPath) }, nil
+		})
 	}
 	return s
 }

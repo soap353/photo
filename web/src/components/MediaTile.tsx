@@ -101,19 +101,26 @@ export const MediaTile = memo(function MediaTile({
   const [hoverReady, setHoverReady] = useState(false)
   const [videoFallback, setVideoFallback] = useState(false)
   const [thumbErr, setThumbErr] = useState(false)
+  const [thumbRetry, setThumbRetry] = useState(0)
   const [inNearView, setInNearView] = useState(false)
   const [isVisible, setIsVisible] = useState(false)
   const tileRef = useRef<HTMLDivElement | null>(null)
   const prebufferTimer = useRef<number | undefined>(undefined)
   const hoverTimer = useRef<number | undefined>(undefined)
+  const retryTimer = useRef<number | undefined>(undefined)
   const videoRef = useRef<HTMLVideoElement | null>(null)
 
   const needsThumb = !(asset.kind === 'video' && (!asset.hasThumb || thumbErr))
   const rawThumbUrl = needsThumb
-    ? `/api/assets/${asset.id}/thumb?size=${useSmallThumb ? 'sm' : 'md'}&v=${asset.hasThumb ? 1 : 0}`
+    ? `/api/assets/${asset.id}/thumb?size=${useSmallThumb ? 'sm' : 'md'}&v=${asset.hasThumb ? 1 : 0}${thumbRetry > 0 ? `&r=${thumbRetry}` : ''}`
     : null
   const vaultThumbUrl = useVaultRamUrl(isVault ? rawThumbUrl : null, inNearView)
   const thumbSrc = isVault ? vaultThumbUrl || null : rawThumbUrl ? getCachedSync(rawThumbUrl) || rawThumbUrl : null
+
+  useEffect(() => {
+    setThumbErr(false)
+    setThumbRetry(0)
+  }, [asset.id, asset.hasThumb, useSmallThumb])
 
   useEffect(() => {
     const el = tileRef.current
@@ -125,6 +132,7 @@ export const MediaTile = memo(function MediaTile({
     return () => {
       window.clearTimeout(prebufferTimer.current)
       window.clearTimeout(hoverTimer.current)
+      window.clearTimeout(retryTimer.current)
     }
   }, [])
 
@@ -198,7 +206,16 @@ export const MediaTile = memo(function MediaTile({
           onLoad={() => {
             if (rawThumbUrl && !isVault) warmThumbCache(rawThumbUrl)
           }}
-          onError={() => setThumbErr(true)}
+          onError={() => {
+            if (thumbRetry < 2) {
+              window.clearTimeout(retryTimer.current)
+              retryTimer.current = window.setTimeout(() => {
+                setThumbRetry((c) => c + 1)
+              }, 1200)
+            } else {
+              setThumbErr(true)
+            }
+          }}
         />
       ) : null}
 

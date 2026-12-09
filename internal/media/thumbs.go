@@ -41,9 +41,10 @@ type ThumbPool struct {
 	hwEncoder   string
 	jobs        chan ThumbJob
 	wg          sync.WaitGroup
-	closeOnce   sync.Once
-	onDone      func()
-	onAssetDone func(assetID string)
+	closeOnce     sync.Once
+	onDone        func()
+	onAssetDone   func(assetID string)
+	decryptHelper func(assetID, storagePath string) (tmpPath string, cleanup func(), err error)
 }
 
 func (p *ThumbPool) SetOnDone(fn func()) {
@@ -52,6 +53,10 @@ func (p *ThumbPool) SetOnDone(fn func()) {
 
 func (p *ThumbPool) SetOnAssetDone(fn func(assetID string)) {
 	p.onAssetDone = fn
+}
+
+func (p *ThumbPool) SetDecryptHelper(fn func(assetID, storagePath string) (string, func(), error)) {
+	p.decryptHelper = fn
 }
 
 // ProcessSync synchronously generates thumbnails for a single job (used when ingesting into encrypted vaults).
@@ -220,7 +225,7 @@ func (p *ThumbPool) ClearAll() (int, error) {
 }
 
 func (p *ThumbPool) RegenerateMissing() int {
-	rows, err := p.db.Query(`SELECT id, sha256, kind, storage_path FROM assets WHERE deleted_at IS NULL AND kind IN ('image', 'video') AND thumb_path = '' AND storage_path NOT LIKE '%.lumaenc'`)
+	rows, err := p.db.Query(`SELECT id, sha256, kind, storage_path FROM assets WHERE deleted_at IS NULL AND kind IN ('image', 'video') AND thumb_path = ''`)
 	if err != nil {
 		return 0
 	}
@@ -272,12 +277,23 @@ func (p *ThumbPool) worker() {
 }
 
 func (p *ThumbPool) process(job ThumbJob) error {
-	if IsVaultFile(job.StoragePath) {
-		return nil
+	srcPath := job.StoragePath
+	if IsVaultFile(srcPath) {
+		if p.decryptHelper == nil {
+			return nil
+		}
+		tmpPath, cleanup, err := p.decryptHelper(job.AssetID, srcPath)
+		if err != nil {
+			// Locked album without key in RAM — skip quietly until unlocked
+			return nil
+		}
+		defer cleanup()
+		srcPath = tmpPath
 	}
+	cleanSha := strings.Split(job.SHA256, ":")[0]
 	// shortcut: JPEG thumbnails avoid CGO WebP encoder dependencies while staying fast and tiny (~5KB sm, ~25KB md).
-	outPath := filepath.Join(p.thumbDir, job.SHA256+".jpg")
-	smPath := filepath.Join(p.thumbDir, job.SHA256+"_sm.jpg")
+	outPath := filepath.Join(p.thumbDir, cleanSha+".jpg")
+	smPath := filepath.Join(p.thumbDir, cleanSha+"_sm.jpg")
 	if _, err := os.Stat(outPath); err == nil {
 		if _, err2 := os.Stat(smPath); err2 != nil {
 			_, _, _ = generateImageThumb(outPath, smPath, 1, 160, 70)
@@ -292,10 +308,10 @@ func (p *ThumbPool) process(job ThumbJob) error {
 
 	switch job.Kind {
 	case "image":
-		w, h, err := generateImageThumb(job.StoragePath, outPath, job.Orientation, 640, 82)
+		w, h, err := generateImageThumb(srcPath, outPath, job.Orientation, 640, 82)
 		if err != nil && p.ffmpeg != "" {
 			// Fallback to FFmpeg for HEIC, AVIF, TIFF, BMP, TGA, etc.
-			if ffErr := p.ffmpegImageThumb(job.StoragePath, outPath); ffErr == nil {
+			if ffErr := p.ffmpegImageThumb(srcPath, outPath); ffErr == nil {
 				err = nil
 			}
 		}
@@ -314,7 +330,7 @@ func (p *ThumbPool) process(job ThumbJob) error {
 		if p.ffmpeg == "" {
 			return nil
 		}
-		dur := p.probeDuration(job.StoragePath)
+		dur := p.probeDuration(srcPath)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		seek := "00:00:01"
@@ -324,7 +340,7 @@ func (p *ThumbPool) process(job ThumbJob) error {
 		cmd := exec.CommandContext(ctx, p.ffmpeg,
 			"-y", "-loglevel", "error",
 			"-ss", seek,
-			"-i", job.StoragePath,
+			"-i", srcPath,
 			"-vframes", "1",
 			"-vf", "scale=640:-1",
 			"-q:v", "4",
@@ -334,7 +350,7 @@ func (p *ThumbPool) process(job ThumbJob) error {
 			// Fallback to frame 0 without scaling filter
 			cmd0 := exec.CommandContext(ctx, p.ffmpeg,
 				"-y", "-loglevel", "error",
-				"-i", job.StoragePath,
+				"-i", srcPath,
 				"-vframes", "1",
 				"-q:v", "4",
 				outPath,
