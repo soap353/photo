@@ -283,6 +283,12 @@ export const MediaTile = memo(function MediaTile({
         </div>
       )}
 
+      {asset.mime === 'image/x-raw' && !asset.liveVideoId && !asset.is360 && !compactOverlay && !selectMode && (
+        <div className="absolute top-1.5 left-1.5 bg-black/60 text-white px-1.5 py-0.5 text-[9px] tracking-wider font-semibold pointer-events-none rounded-sm">
+          RAW
+        </div>
+      )}
+
       {asset.isFavorite && !compactOverlay && (
         <div className="absolute top-1.5 right-1.5 pointer-events-none">
           <Heart className="w-3.5 h-3.5 drop-shadow" fill="#fb7185" color="#fb7185" />

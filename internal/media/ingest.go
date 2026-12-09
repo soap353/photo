@@ -603,7 +603,7 @@ func detectMime(path, origName string) string {
 		return "image/x-tga"
 	case ".ico":
 		return "image/x-icon"
-	case ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef", ".srw", ".x3f":
+	case ".dng", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".sr2", ".srf", ".raf", ".orf", ".rw2", ".rwl", ".pef", ".srw", ".x3f", ".3fr", ".iiq", ".erf", ".kdc", ".mrw", ".mos", ".raw":
 		return "image/x-raw"
 	case ".mp4", ".m4v", ".360":
 		return "video/mp4"

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -633,18 +634,120 @@ func (s *Server) handleServeThumb(w http.ResponseWriter, r *http.Request) {
 	s.serveAssetThumb(w, r, id)
 }
 
+// serveRawPreviewJPEG decodes and caches a browser-viewable JPEG preview for camera RAW files
+// (decrypting PQ-encrypted RAWs in tmp/ when needed) while keeping ?download=1 untouched.
+func (s *Server) serveRawPreviewJPEG(w http.ResponseWriter, r *http.Request, id, storagePath, sha string, createdAt time.Time) bool {
+	if s.thumbs == nil {
+		return false
+	}
+	cleanSha := strings.Split(sha, ":")[0]
+	var key *media.VaultKey
+	var isLocked bool
+	if media.IsVaultFile(storagePath) {
+		key, isLocked = s.resolveAssetKey(id)
+		if !key.Valid() {
+			return false
+		}
+	}
+
+	previewEnc := filepath.Join(s.thumbs.ThumbDir(), cleanSha+"_raw.lumaenc")
+	previewPlain := filepath.Join(s.thumbs.ThumbDir(), cleanSha+"_raw.jpg")
+
+	serveEnc := func(p string) bool {
+		if !key.Valid() {
+			return false
+		}
+		vr, _, err := media.OpenVaultReaderPQ(p, key)
+		if err != nil {
+			return false
+		}
+		defer vr.Close()
+		w.Header().Set("Content-Type", "image/jpeg")
+		if isLocked {
+			w.Header().Set("Cache-Control", "no-store")
+		} else {
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+		}
+		http.ServeContent(w, r, "preview.jpg", createdAt, vr)
+		return true
+	}
+
+	if media.IsVaultFile(storagePath) && serveEnc(previewEnc) {
+		return true
+	}
+	if !media.IsVaultFile(storagePath) {
+		if f, err := os.Open(previewPlain); err == nil {
+			defer f.Close()
+			if info, err := f.Stat(); err == nil {
+				w.Header().Set("Content-Type", "image/jpeg")
+				w.Header().Set("Cache-Control", "private, max-age=86400")
+				http.ServeContent(w, r, "preview.jpg", info.ModTime(), f)
+				return true
+			}
+		}
+	}
+
+	srcPath := storagePath
+	if media.IsVaultFile(storagePath) {
+		tmpFile, err := os.CreateTemp(filepath.Join(s.ingestor.DataDir(), "tmp"), "rawview-*"+filepath.Ext(strings.TrimSuffix(storagePath, ".lumaenc")))
+		if err != nil {
+			return false
+		}
+		tmpPath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer removeFileWithRetry(tmpPath)
+		if err := media.DecryptVaultToFilePQ(storagePath, tmpPath, key); err != nil {
+			return false
+		}
+		srcPath = tmpPath
+	}
+
+	jpgBytes, rw, rh, err := media.DecodeRawPreviewJPEG(srcPath, s.thumbs.FFmpegPath())
+	if err != nil || len(jpgBytes) == 0 {
+		return false
+	}
+	if rw > 0 && rh > 0 {
+		_, _ = s.db.Exec(`UPDATE assets SET width = COALESCE(NULLIF(width, 0), ?), height = COALESCE(NULLIF(height, 0), ?) WHERE id = ?`, rw, rh, id)
+	}
+
+	if media.IsVaultFile(storagePath) && key.Valid() {
+		tmpJpg := previewEnc + ".tmp.jpg"
+		if os.WriteFile(tmpJpg, jpgBytes, 0o600) == nil {
+			_ = media.EncryptFileToVaultPQ(tmpJpg, previewEnc, key)
+			removeFileWithRetry(tmpJpg)
+		}
+	} else {
+		_ = os.WriteFile(previewPlain, jpgBytes, 0o644)
+	}
+
+	w.Header().Set("Content-Type", "image/jpeg")
+	if isLocked {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
+	http.ServeContent(w, r, "preview.jpg", createdAt, bytes.NewReader(jpgBytes))
+	return true
+}
+
 func (s *Server) serveAssetFile(w http.ResponseWriter, r *http.Request, id string) {
-	var storagePath, origName, mimeType string
+	var storagePath, origName, mimeType, sha string
 	var createdAt time.Time
-	err := s.db.QueryRow(`SELECT storage_path, orig_name, mime, created_at FROM assets WHERE id = ?`, id).Scan(&storagePath, &origName, &mimeType, &createdAt)
+	err := s.db.QueryRow(`SELECT storage_path, orig_name, mime, sha256, created_at FROM assets WHERE id = ?`, id).Scan(&storagePath, &origName, &mimeType, &sha, &createdAt)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
+	isDownload := r.URL.Query().Get("download") == "1"
+	if !isDownload && media.IsRawAsset(mimeType, origName) {
+		if s.serveRawPreviewJPEG(w, r, id, storagePath, sha, createdAt) {
+			return
+		}
+	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("Content-Security-Policy", "sandbox")
-	if r.URL.Query().Get("download") == "1" || isActiveScriptMime(mimeType) {
+	if isDownload || isActiveScriptMime(mimeType) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(origName, `"`, "")))
 	}
 	if media.IsVaultFile(storagePath) {

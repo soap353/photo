@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
+	"mime/multipart"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/soap353/photo/internal/auth"
 	"github.com/soap353/photo/internal/db"
@@ -289,5 +294,97 @@ func TestCustomSortAndReorderDescAsc(t *testing.T) {
 	gotAsc := listOrder("custom_asc")
 	if len(gotAsc) != 3 || gotAsc[0] != "a2" || gotAsc[1] != "a1" || gotAsc[2] != "a3" {
 		t.Fatalf("custom_asc mismatch: got %v want [a2 a1 a3]", gotAsc)
+	}
+}
+
+func TestCameraRawUploadThumbnailAndViewing(t *testing.T) {
+	dir := t.TempDir()
+	conn, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer conn.Close()
+
+	authMgr := auth.New(conn, true)
+	thumbs := media.NewThumbPool(conn, dir, 1)
+	defer thumbs.Close()
+	ing := media.NewIngestor(conn, dir, thumbs)
+	scanner := media.NewExternalScanner(conn, ing)
+	fakeFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}
+	srv := NewServer(conn, authMgr, ing, thumbs, scanner, 8080, fakeFS)
+	h := srv.Handler()
+
+	// Build a synthetic .dng file containing a TIFF header + 320x240 embedded JPEG preview
+	img := image.NewRGBA(image.Rect(0, 0, 320, 240))
+	for y := 0; y < 240; y++ {
+		for x := 0; x < 320; x++ {
+			img.Set(x, y, color.RGBA{R: 40, G: 160, B: 220, A: 255})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	var rawBuf bytes.Buffer
+	rawBuf.Write([]byte{'I', 'I', 42, 0, 8, 0, 0, 0, 0, 0, 0, 0}) // minimal little-endian TIFF header
+	rawBuf.Write(jpgBuf.Bytes())
+	rawBytes := rawBuf.Bytes()
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("files", "IMG_0001.DNG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(rawBytes)
+	mw.Close()
+
+	req := httptest.NewRequest("POST", "/api/assets/upload", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("upload RAW status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var upResp struct {
+		Uploaded []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"uploaded"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &upResp); err != nil || len(upResp.Uploaded) != 1 {
+		t.Fatalf("parse upload resp: %v body=%s", err, rec.Body.String())
+	}
+	assetID := upResp.Uploaded[0].ID
+	if upResp.Uploaded[0].Kind != "image" {
+		t.Fatalf("expected RAW kind=image, got %q", upResp.Uploaded[0].Kind)
+	}
+
+	// Wait briefly for ThumbPool to finish generating thumbnails + PQ-encrypting
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rThumb := httptest.NewRecorder()
+		h.ServeHTTP(rThumb, httptest.NewRequest("GET", "/api/assets/"+assetID+"/thumb?size=md", nil))
+		if rThumb.Code == 200 && rThumb.Header().Get("Content-Type") == "image/jpeg" {
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+
+	// 1. Viewing /file (no ?download=1) must return decoded JPEG preview
+	rView := httptest.NewRecorder()
+	h.ServeHTTP(rView, httptest.NewRequest("GET", "/api/assets/"+assetID+"/file", nil))
+	if rView.Code != 200 || rView.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("GET /file view status=%d ct=%q", rView.Code, rView.Header().Get("Content-Type"))
+	}
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(rView.Body.Bytes())); err != nil || cfg.Width != 320 || cfg.Height != 240 {
+		t.Fatalf("decoded RAW preview invalid: cfg=%+v err=%v", cfg, err)
+	}
+
+	// 2. Downloading /file?download=1 must return the exact untouched .DNG bytes
+	rDl := httptest.NewRecorder()
+	h.ServeHTTP(rDl, httptest.NewRequest("GET", "/api/assets/"+assetID+"/file?download=1", nil))
+	if rDl.Code != 200 || !bytes.Equal(rDl.Body.Bytes(), rawBytes) {
+		t.Fatalf("GET /file?download=1 mismatch: status=%d len=%d want %d", rDl.Code, rDl.Body.Len(), len(rawBytes))
 	}
 }

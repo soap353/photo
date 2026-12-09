@@ -308,7 +308,26 @@ func (p *ThumbPool) process(job ThumbJob) error {
 
 	switch job.Kind {
 	case "image":
-		w, h, err := generateImageThumb(srcPath, outPath, job.Orientation, 640, 82)
+		var w, h int
+		var err error
+		if IsRawAsset("", srcPath) {
+			if jpgBytes, rw, rh, rawErr := DecodeRawPreviewJPEG(srcPath, p.ffmpeg); rawErr == nil && len(jpgBytes) > 0 {
+				rawPreviewTmp := filepath.Join(p.thumbDir, cleanSha+"_raw_tmp.jpg")
+				if os.WriteFile(rawPreviewTmp, jpgBytes, 0o600) == nil {
+					defer os.Remove(rawPreviewTmp)
+					w, h, err = generateImageThumb(rawPreviewTmp, outPath, job.Orientation, 640, 82)
+					if w == 0 || h == 0 {
+						w, h = rw, rh
+					}
+				} else {
+					err = rawErr
+				}
+			} else {
+				err = rawErr
+			}
+		} else {
+			w, h, err = generateImageThumb(srcPath, outPath, job.Orientation, 640, 82)
+		}
 		if err != nil && p.ffmpeg != "" {
 			// Fallback to FFmpeg for HEIC, AVIF, TIFF, BMP, TGA, etc.
 			if ffErr := p.ffmpegImageThumb(srcPath, outPath); ffErr == nil {
