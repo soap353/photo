@@ -95,6 +95,7 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 
 	trackParam := r.URL.Query().Get("track")
 	quality := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	startSec, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
 	var maxHeight int
 	var maxRate, bufSize string
 	switch quality {
@@ -110,6 +111,9 @@ func (s *Server) handleStreamVideo(w http.ResponseWriter, r *http.Request) {
 	args := []string{"-loglevel", "error"}
 	if enc == "h264_vaapi" {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	if startSec > 0.5 && inputArg != "pipe:0" {
+		args = append(args, "-ss", fmt.Sprintf("%.2f", startSec))
 	}
 	args = append(args, "-i", inputArg)
 	if trackParam != "" {

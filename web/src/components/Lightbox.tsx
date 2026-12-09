@@ -88,6 +88,7 @@ export function Lightbox({
   const videoStallTimer = useRef<number | null>(null)
   const stallTimesRef = useRef<number[]>([])
   const resumeTimeRef = useRef<number>(0)
+  const [streamStartSec, setStreamStartSec] = useState(0)
   const [videoReady, setVideoReady] = useState(false)
   const videoZoomCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const vidZoomAnimRef = useRef<{
@@ -625,6 +626,7 @@ export function Lightbox({
     }
     stallTimesRef.current = []
     resumeTimeRef.current = 0
+    setStreamStartSec(0)
     stopVideoZoomLoop()
     setVideoQuality('original')
     setVideoFallback(false)
@@ -646,7 +648,6 @@ export function Lightbox({
   useEffect(() => {
     const v = activeVideoRef.current
     if (!v) return
-    setVideoReady(false)
     return onFirstVideoFrame(v, () => setVideoReady(true))
   }, [index, videoFallback, videoQuality, playLive, mode360])
 
@@ -1607,7 +1608,7 @@ export function Lightbox({
                           key={`${slideAsset.id}-${videoFallback ? 'fb' : videoQuality}-${mode360 ? '360' : '2d'}`}
                           src={
                             videoQuality !== 'original'
-                              ? `/api/assets/${slideAsset.id}/stream?q=${videoQuality}`
+                              ? `/api/assets/${slideAsset.id}/stream?q=${videoQuality}${streamStartSec > 0.5 ? `&start=${streamStartSec.toFixed(1)}` : ''}`
                               : videoFallback
                                 ? `/api/assets/${slideAsset.id}/stream`
                                 : currentFileUrl || `/api/assets/${slideAsset.id}/file`
@@ -1619,7 +1620,7 @@ export function Lightbox({
                           onLoadedData={() => setVideoReady(true)}
                           onCanPlay={() => setVideoReady(true)}
                           onLoadedMetadata={(e) => {
-                            if (resumeTimeRef.current > 0.5) {
+                            if (resumeTimeRef.current > 0.5 && videoQuality === 'original') {
                               try {
                                 e.currentTarget.currentTime = resumeTimeRef.current
                               } catch {
@@ -1630,18 +1631,23 @@ export function Lightbox({
                           }}
                           onWaiting={(e) => {
                             // Automatic medium-sensitivity quality adaptation (Original -> 1080p -> 720p)
-                            if (videoQuality === '720p') return
+                            // Ignore transient buffer catchups during scrubbing/seeking
                             const v = e.currentTarget
+                            if (videoQuality === '720p' || v.seeking) return
                             const now = Date.now()
                             stallTimesRef.current = stallTimesRef.current.filter((t) => now - t < 10000)
                             stallTimesRef.current.push(now)
                             const stepDown = () => {
-                              resumeTimeRef.current = v.currentTime || 0
+                              // Never abandon playback if already buffered ahead or paused
+                              if (v.paused || v.readyState >= 3) return
+                              const cur = v.currentTime || 0
+                              resumeTimeRef.current = cur
+                              setStreamStartSec(cur)
                               stallTimesRef.current = []
                               setVideoFallback(false)
                               setVideoQuality((q) => (q === 'original' ? '1080p' : '720p'))
                             }
-                            if (stallTimesRef.current.length >= 2) {
+                            if (stallTimesRef.current.length >= 3) {
                               if (videoStallTimer.current !== null) {
                                 window.clearTimeout(videoStallTimer.current)
                                 videoStallTimer.current = null
@@ -1653,7 +1659,7 @@ export function Lightbox({
                             videoStallTimer.current = window.setTimeout(() => {
                               videoStallTimer.current = null
                               stepDown()
-                            }, 1800)
+                            }, 2400)
                           }}
                           onPlaying={() => {
                             if (videoStallTimer.current !== null) {
@@ -1684,7 +1690,7 @@ export function Lightbox({
                           }}
                           className="absolute inset-0 w-full h-full object-contain outline-none"
                           style={{
-                            opacity: videoReady || !slideAsset.hasThumb ? 1 : 0,
+                            opacity: videoReady || videoQuality !== 'original' || !slideAsset.hasThumb ? 1 : 0,
                           }}
                         />
                         <canvas
