@@ -1,0 +1,387 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/soap353/photo/internal/auth"
+	"github.com/soap353/photo/internal/media"
+)
+
+const hlsSegDuration = 2.0 // 2-second segments for fast ABR reaction & instant seek
+
+type hlsRung struct {
+	Name      string
+	Height    int
+	Bandwidth int
+	VideoRate string
+	MaxRate   string
+	BufSize   string
+	AudioRate string
+}
+
+var hlsRungs = []hlsRung{
+	{Name: "1080p", Height: 1080, Bandwidth: 6200000, VideoRate: "5500k", MaxRate: "6500k", BufSize: "11M", AudioRate: "128k"},
+	{Name: "720p", Height: 720, Bandwidth: 2600000, VideoRate: "2200k", MaxRate: "2800k", BufSize: "5M", AudioRate: "128k"},
+	{Name: "480p", Height: 480, Bandwidth: 1100000, VideoRate: "900k", MaxRate: "1200k", BufSize: "2400k", AudioRate: "96k"},
+}
+
+type hlsSegCache struct {
+	mu       sync.Mutex
+	order    []string
+	data     map[string][]byte
+	bytes    int
+	maxBytes int
+}
+
+func newHLSSegCache(maxBytes int) *hlsSegCache {
+	return &hlsSegCache{
+		data:     make(map[string][]byte),
+		maxBytes: maxBytes,
+	}
+}
+
+func (c *hlsSegCache) Get(key string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, ok := c.data[key]
+	return b, ok
+}
+
+func (c *hlsSegCache) Put(key string, b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if old, ok := c.data[key]; ok {
+		c.bytes -= len(old)
+	} else {
+		c.order = append(c.order, key)
+	}
+	c.data[key] = b
+	c.bytes += len(b)
+	for c.bytes > c.maxBytes && len(c.order) > 1 {
+		evict := c.order[0]
+		c.order = c.order[1:]
+		if old, ok := c.data[evict]; ok {
+			c.bytes -= len(old)
+			delete(c.data, evict)
+		}
+	}
+}
+
+func (c *hlsSegCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.order = nil
+	c.data = make(map[string][]byte)
+	c.bytes = 0
+}
+
+var (
+	globalHLSCache = newHLSSegCache(48 * 1024 * 1024) // 48 MB RAM LRU for hot HLS segments
+
+	loopbackOnce   sync.Once
+	loopbackAddr   string
+	loopbackMu     sync.RWMutex
+	loopbackTokens = map[string]loopbackEntry{}
+)
+
+type loopbackEntry struct {
+	path string
+	key  *media.VaultKey
+}
+
+// ensureLoopbackBridge starts a 127.0.0.1-only HTTP Range server so FFmpeg can O(1) seek
+// directly into PQ-encrypted .lumaenc files via VaultReader without writing plaintext to disk.
+func ensureLoopbackBridge() string {
+	loopbackOnce.Do(func() {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return
+		}
+		loopbackAddr = ln.Addr().String()
+		mux := http.NewServeMux()
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			tok := strings.TrimPrefix(r.URL.Path, "/")
+			loopbackMu.RLock()
+			ent, ok := loopbackTokens[tok]
+			loopbackMu.RUnlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			vr, _, err := media.OpenVaultReaderPQ(ent.path, ent.key)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			defer vr.Close()
+			http.ServeContent(w, r, "video.mp4", time.Time{}, vr)
+		})
+		go func() { _ = http.Serve(ln, mux) }()
+	})
+	return loopbackAddr
+}
+
+func registerLoopbackSource(path string, key *media.VaultKey) (string, func()) {
+	addr := ensureLoopbackBridge()
+	if addr == "" {
+		return "", func() {}
+	}
+	tok := auth.RandomToken(16)
+	loopbackMu.Lock()
+	loopbackTokens[tok] = loopbackEntry{path: path, key: key}
+	loopbackMu.Unlock()
+	cleanup := func() {
+		loopbackMu.Lock()
+		delete(loopbackTokens, tok)
+		loopbackMu.Unlock()
+	}
+	return "http://" + addr + "/" + tok, cleanup
+}
+
+func (s *Server) registerHLSRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/assets/{id}/hls/master.m3u8", s.requireAuth(s.handleHLSMaster))
+	mux.HandleFunc("GET /api/assets/{id}/hls/variant/{q}", s.requireAuth(s.handleHLSVariant))
+	mux.HandleFunc("GET /api/assets/{id}/hls/seg/{q}/{seg}", s.requireAuth(s.handleHLSSegment))
+}
+
+func (s *Server) loadVideoMeta(id string) (storagePath string, width, height int, dur float64, err error) {
+	var kind string
+	err = s.db.QueryRow(`SELECT storage_path, kind, width, height, duration_sec FROM assets WHERE id = ? AND deleted_at IS NULL`, id).
+		Scan(&storagePath, &kind, &width, &height, &dur)
+	if err != nil || kind != "video" {
+		return "", 0, 0, 0, fmt.Errorf("video not found")
+	}
+	return storagePath, width, height, dur, nil
+}
+
+func (s *Server) handleHLSMaster(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canAccessAsset(r, id) {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	if s.thumbs == nil || s.thumbs.FFmpegPath() == "" {
+		writeErr(w, http.StatusNotImplemented, "ffmpeg unavailable")
+		return
+	}
+	_, width, height, dur, err := s.loadVideoMeta(id)
+	if err != nil || dur < 1.5 {
+		writeErr(w, http.StatusNotFound, "hls unavailable")
+		return
+	}
+
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n")
+	added := 0
+	for _, rung := range hlsRungs {
+		// Skip rungs higher than source resolution (unless source height unknown or it's the lowest rung)
+		if height > 0 && rung.Height > height+64 && rung.Name != "480p" {
+			continue
+		}
+		rw, rh := rung.Height*16/9, rung.Height
+		if width > 0 && height > 0 {
+			rh = rung.Height
+			if height < rh {
+				rh = height
+			}
+			rw = int(math.Round(float64(width)*float64(rh)/float64(height))) &^ 1
+			if rw < 2 {
+				rw = 2
+			}
+		}
+		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=\"avc1.640028,mp4a.40.2\"\n", rung.Bandwidth, rw, rh)
+		fmt.Fprintf(&b, "variant/%s.m3u8\n", rung.Name)
+		added++
+	}
+	if added == 0 {
+		rung := hlsRungs[len(hlsRungs)-1]
+		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=\"avc1.640028,mp4a.40.2\"\n", rung.Bandwidth)
+		fmt.Fprintf(&b, "variant/%s.m3u8\n", rung.Name)
+	}
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, b.String())
+}
+
+func (s *Server) handleHLSVariant(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canAccessAsset(r, id) {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	q := strings.TrimSuffix(r.PathValue("q"), ".m3u8")
+	if _, ok := findHLSRung(q); !ok {
+		writeErr(w, http.StatusBadRequest, "invalid quality")
+		return
+	}
+	_, _, _, dur, err := s.loadVideoMeta(id)
+	if err != nil || dur <= 0 {
+		writeErr(w, http.StatusNotFound, "video not found")
+		return
+	}
+
+	numSegs := int(math.Ceil(dur / hlsSegDuration))
+	if numSegs < 1 {
+		numSegs = 1
+	}
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n", int(math.Ceil(hlsSegDuration))+1)
+	for i := 0; i < numSegs; i++ {
+		segDur := hlsSegDuration
+		rem := dur - float64(i)*hlsSegDuration
+		if rem < segDur {
+			segDur = math.Max(0.2, rem)
+		}
+		fmt.Fprintf(&b, "#EXTINF:%.3f,\n../seg/%s/%d.ts\n", segDur, q, i)
+	}
+	b.WriteString("#EXT-X-ENDLIST\n")
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, b.String())
+}
+
+func (s *Server) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canAccessAsset(r, id) {
+		writeErr(w, http.StatusForbidden, "album_locked")
+		return
+	}
+	q := r.PathValue("q")
+	rung, ok := findHLSRung(q)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid quality")
+		return
+	}
+	segStr := strings.TrimSuffix(r.PathValue("seg"), ".ts")
+	segIdx, err := strconv.Atoi(segStr)
+	if err != nil || segIdx < 0 {
+		writeErr(w, http.StatusBadRequest, "invalid segment")
+		return
+	}
+
+	cacheKey := fmt.Sprintf("%s:%s:%d", id, q, segIdx)
+	if cached, hit := globalHLSCache.Get(cacheKey); hit {
+		w.Header().Set("Content-Type", "video/mp2t")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		_, _ = w.Write(cached)
+		return
+	}
+
+	storagePath, _, _, dur, err := s.loadVideoMeta(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "video not found")
+		return
+	}
+	ffmpeg := s.thumbs.FFmpegPath()
+	if ffmpeg == "" {
+		writeErr(w, http.StatusNotImplemented, "ffmpeg unavailable")
+		return
+	}
+
+	inputArg := storagePath
+	var cleanup func()
+	isLocked := false
+	if media.IsVaultFile(storagePath) {
+		var key *media.VaultKey
+		key, isLocked = s.resolveAssetKey(id)
+		if !key.Valid() {
+			writeErr(w, http.StatusForbidden, "album_locked")
+			return
+		}
+		inputArg, cleanup = registerLoopbackSource(storagePath, key)
+		if inputArg == "" {
+			writeErr(w, http.StatusInternalServerError, "loopback bridge failed")
+			return
+		}
+		defer cleanup()
+	} else if _, err := os.Stat(storagePath); err != nil {
+		writeErr(w, http.StatusNotFound, "video missing")
+		return
+	}
+
+	startSec := float64(segIdx) * hlsSegDuration
+	if dur > 0 && startSec >= dur {
+		writeErr(w, http.StatusNotFound, "segment out of range")
+		return
+	}
+
+	enc := s.thumbs.HWEncoder()
+	args := []string{"-loglevel", "error"}
+	if enc == "h264_vaapi" {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	// Fast input seek (-ss before -i) jumps directly via HTTP Range / file seek in <2ms!
+	args = append(args,
+		"-ss", fmt.Sprintf("%.3f", startSec),
+		"-t", fmt.Sprintf("%.3f", hlsSegDuration),
+		"-i", inputArg,
+	)
+
+	scaleFilter := fmt.Sprintf("scale=-2:min(%d\\,ih)", rung.Height)
+	switch enc {
+	case "h264_nvenc":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "yuv420p")
+	case "h264_qsv":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "nv12")
+	case "h264_amf":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_amf", "-quality", "speed", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "yuv420p")
+	case "h264_videotoolbox":
+		args = append(args, "-vf", scaleFilter, "-c:v", "h264_videotoolbox", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-pix_fmt", "yuv420p")
+	case "h264_vaapi":
+		args = append(args, "-vf", scaleFilter+",format=nv12,hwupload", "-c:v", "h264_vaapi", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate)
+	default:
+		args = append(args, "-vf", scaleFilter, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-b:v", rung.VideoRate, "-maxrate", rung.MaxRate, "-bufsize", rung.BufSize, "-pix_fmt", "yuv420p")
+	}
+	args = append(args,
+		"-g", "48",
+		"-c:a", "aac", "-b:a", rung.AudioRate, "-ac", "2",
+		"-output_ts_offset", fmt.Sprintf("%.3f", startSec),
+		"-muxdelay", "0",
+		"-f", "mpegts",
+		"pipe:1",
+	)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	var outBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	if err := cmd.Run(); err != nil || outBuf.Len() == 0 {
+		writeErr(w, http.StatusInternalServerError, "hls segment encode failed")
+		return
+	}
+
+	segBytes := outBuf.Bytes()
+	if !isLocked {
+		globalHLSCache.Put(cacheKey, segBytes)
+	}
+	w.Header().Set("Content-Type", "video/mp2t")
+	if isLocked {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
+	_, _ = w.Write(segBytes)
+}
+
+func findHLSRung(name string) (hlsRung, bool) {
+	for _, r := range hlsRungs {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return hlsRung{}, false
+}

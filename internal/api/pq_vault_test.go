@@ -441,3 +441,41 @@ func TestBatchRenameAndMultiTag(t *testing.T) {
 		t.Fatalf("expected 2 tags on b1, got %d", tagCnt)
 	}
 }
+
+func TestHLSMasterAndVariantPlaylists(t *testing.T) {
+	dir := t.TempDir()
+	conn, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer conn.Close()
+
+	authMgr := auth.New(conn, true)
+	thumbs := media.NewThumbPool(conn, dir, 1)
+	defer thumbs.Close()
+	ing := media.NewIngestor(conn, dir, thumbs)
+	scanner := media.NewExternalScanner(conn, ing)
+	fakeFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}
+	srv := NewServer(conn, authMgr, ing, thumbs, scanner, 8080, fakeFS)
+	h := srv.Handler()
+
+	_, err = conn.Exec(`
+		INSERT INTO assets (id, sha256, orig_name, storage_path, mime, kind, size_bytes, width, height, duration_sec, taken_at, created_at, batch_ts, batch_seq, custom_order)
+		VALUES ('v1', 'sha-v1', '4k.mp4', ?, 'video/mp4', 'video', 1000000, 3840, 2160, 10.5, '2026-06-01T12:00:00Z', '2026-06-01T12:00:00Z', 1000, 0, 1000)
+	`, filepath.Join(dir, "4k.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rMaster := httptest.NewRecorder()
+	h.ServeHTTP(rMaster, httptest.NewRequest("GET", "/api/assets/v1/hls/master.m3u8", nil))
+	if rMaster.Code != 200 || !bytes.Contains(rMaster.Body.Bytes(), []byte("variant/1080p.m3u8")) || !bytes.Contains(rMaster.Body.Bytes(), []byte("variant/480p.m3u8")) {
+		t.Fatalf("unexpected master.m3u8: status=%d body=%s", rMaster.Code, rMaster.Body.String())
+	}
+
+	rVar := httptest.NewRecorder()
+	h.ServeHTTP(rVar, httptest.NewRequest("GET", "/api/assets/v1/hls/variant/720p.m3u8", nil))
+	if rVar.Code != 200 || !bytes.Contains(rVar.Body.Bytes(), []byte("../seg/720p/0.ts")) || !bytes.Contains(rVar.Body.Bytes(), []byte("#EXT-X-ENDLIST")) {
+		t.Fatalf("unexpected variant playlist: status=%d body=%s", rVar.Code, rVar.Body.String())
+	}
+}

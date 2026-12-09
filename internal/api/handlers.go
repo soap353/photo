@@ -1134,6 +1134,7 @@ func (s *Server) handleUnlockAlbum(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLockAlbum(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.clearVaultKey(id)
+	globalHLSCache.Clear()
 	_ = s.auth.LockAlbumSession(r, id)
 	writeJSON(w, http.StatusOK, map[string]any{"locked": true})
 }

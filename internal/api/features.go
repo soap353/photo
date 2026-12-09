@@ -29,6 +29,7 @@ func (s *Server) registerFeatureRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/assets/{id}/stream", s.requireAuth(s.handleStreamVideo))
 	mux.HandleFunc("GET /api/assets/{id}/track/{idx}", s.requireAuth(s.handleServeVideoTrack))
 	mux.HandleFunc("GET /api/assets/{id}/zip-list", s.requireAuth(s.handleZipList))
+	s.registerHLSRoutes(mux)
 	mux.HandleFunc("POST /api/assets/batch", s.requireAuth(s.handleBatchAssets))
 	mux.HandleFunc("POST /api/assets/batch/zip", s.requireAuth(s.handleBatchZip))
 	mux.HandleFunc("POST /api/assets/reorder", s.requireAuth(s.handleReorderAssets))

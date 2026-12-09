@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import Hls from 'hls.js'
 import {
   ChevronDown,
   ChevronLeft,
@@ -84,11 +85,7 @@ export function Lightbox({
   const visitedSlidesRef = useRef<Set<number>>(new Set())
   const slideshowQueueRef = useRef<number[]>([])
   const [videoFallback, setVideoFallback] = useState(false)
-  const [videoQuality, setVideoQuality] = useState<'original' | '1080p' | '720p'>('original')
-  const videoStallTimer = useRef<number | null>(null)
-  const stallTimesRef = useRef<number[]>([])
-  const resumeTimeRef = useRef<number>(0)
-  const [streamStartSec, setStreamStartSec] = useState(0)
+  const [hlsDisabled, setHlsDisabled] = useState(false)
   const [videoReady, setVideoReady] = useState(false)
   const videoZoomCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const vidZoomAnimRef = useRef<{
@@ -620,15 +617,8 @@ export function Lightbox({
     wheelRawZoomRef.current = 1
     setPlayLive(false)
     setMode360(Boolean(assets[index]?.is360))
-    if (videoStallTimer.current !== null) {
-      window.clearTimeout(videoStallTimer.current)
-      videoStallTimer.current = null
-    }
-    stallTimesRef.current = []
-    resumeTimeRef.current = 0
-    setStreamStartSec(0)
     stopVideoZoomLoop()
-    setVideoQuality('original')
+    setHlsDisabled(false)
     setVideoFallback(false)
     setVideoReady(false)
     setImgFallback(false)
@@ -645,11 +635,68 @@ export function Lightbox({
     }
   }, [asset?.id])
 
+  const useHLS = Boolean(
+    asset &&
+      asset.kind === 'video' &&
+      !mode360 &&
+      !playLive &&
+      !hlsDisabled &&
+      asset.durationSec >= 2
+  )
+
   useEffect(() => {
     const v = activeVideoRef.current
     if (!v) return
     return onFirstVideoFrame(v, () => setVideoReady(true))
-  }, [index, videoFallback, videoQuality, playLive, mode360])
+  }, [index, videoFallback, hlsDisabled, playLive, mode360])
+
+  // Adaptive Bitrate HLS playback (2-second segments, seamless 1080p <-> 720p <-> 480p switching with zero cutout)
+  useEffect(() => {
+    if (!useHLS || !asset) return
+    const v = activeVideoRef.current
+    if (!v) return
+    const hlsUrl = `/api/assets/${asset.id}/hls/master.m3u8`
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 6_000_000,
+        abrBandWidthFactor: 0.85,
+        abrBandWidthUpFactor: 0.7,
+        maxBufferLength: 14,
+        maxMaxBufferLength: 30,
+        backBufferLength: 10,
+      })
+      hls.loadSource(hlsUrl)
+      hls.attachMedia(v)
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        void v.play().catch(() => {})
+      })
+      hls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (!data.fatal) return
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError()
+        } else {
+          hls.destroy()
+          setHlsDisabled(true)
+        }
+      })
+      return () => {
+        hls.destroy()
+      }
+    }
+
+    if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = hlsUrl
+      void v.play().catch(() => {})
+      return () => {
+        v.removeAttribute('src')
+        v.load()
+      }
+    }
+
+    setHlsDisabled(true)
+  }, [useHLS, asset?.id])
 
   // Keep the 4 most recently viewed Lightbox items warm in memory (LRU = 4)
   useEffect(() => {
@@ -657,13 +704,9 @@ export function Lightbox({
     if (asset.kind === 'image' && currentFileUrl) {
       rememberLightboxItem(asset.id, 'image', currentFileUrl, isVault)
     } else if (asset.kind === 'video') {
-      const vUrl =
-        videoQuality !== 'original'
-          ? `/api/assets/${asset.id}/stream?q=${videoQuality}`
-          : currentFileUrl || `/api/assets/${asset.id}/file`
-      rememberLightboxItem(asset.id, 'video', vUrl, isVault)
+      rememberLightboxItem(asset.id, 'video', currentFileUrl || `/api/assets/${asset.id}/file`, isVault)
     }
-  }, [asset?.id, asset?.kind, currentFileUrl, videoQuality, isVault])
+  }, [asset?.id, asset?.kind, currentFileUrl, isVault])
 
   // Pre-buffer only the next video (+1) after a short delay so the active video/UI gets 100% bandwidth on open
   useEffect(() => {
@@ -806,7 +849,6 @@ export function Lightbox({
       if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current)
       if (wheelSyncTimer.current !== null) window.clearTimeout(wheelSyncTimer.current)
       if (springClearTimer.current !== null) window.clearTimeout(springClearTimer.current)
-      if (videoStallTimer.current !== null) window.clearTimeout(videoStallTimer.current)
       clearVideoPrebuffers()
     }
   }, [])
@@ -865,12 +907,18 @@ export function Lightbox({
     wheelRawZoomRef.current = Math.min(28, Math.max(-4, Number((wheelRawZoomRef.current + delta).toFixed(3))))
     const next = Number(elasticZoom(wheelRawZoomRef.current).toFixed(3))
     const scaleRatio = prevZoom > 0 ? next / prevZoom : 1
-    const scaledPanX = panRef.current.x * scaleRatio
-    const scaledPanY = panRef.current.y * scaleRatio
+    // Anchor zoom directly to the mouse cursor position instead of screen center
+    const rect = stageRef.current?.getBoundingClientRect()
+    const cx = rect ? rect.left + rect.width / 2 : window.innerWidth / 2
+    const cy = rect ? rect.top + rect.height / 2 : window.innerHeight / 2
+    const relX = e.clientX - cx
+    const relY = e.clientY - cy
+    const scaledPanX = panRef.current.x * scaleRatio + relX * (1 - scaleRatio)
+    const scaledPanY = panRef.current.y * scaleRatio + relY * (1 - scaleRatio)
     if (next < 1) {
       // Keep the current off-center pan smoothly proportional while pulling below 1.0x;
       // only glide back to centered (0, 0) during the release spring-back.
-      applyImgTransform(next, scaledPanX, scaledPanY, false)
+      applyImgTransform(next, panRef.current.x * scaleRatio, panRef.current.y * scaleRatio, false)
       wheelSnapTimer.current = window.setTimeout(() => {
         wheelSnapTimer.current = null
         wheelRawZoomRef.current = 1
@@ -878,12 +926,12 @@ export function Lightbox({
         syncZoomPanState()
       }, 160)
     } else if (next > MAX_ZOOM) {
-      applyImgTransform(next, panRef.current.x, panRef.current.y, false)
+      applyImgTransform(next, scaledPanX, scaledPanY, false)
       wheelSnapTimer.current = window.setTimeout(() => {
         wheelSnapTimer.current = null
         wheelRawZoomRef.current = MAX_ZOOM
         const ratio = MAX_ZOOM / Math.max(MAX_ZOOM, zoomRef.current)
-        applyImgTransform(MAX_ZOOM, panRef.current.x * ratio, panRef.current.y * ratio, 'spring')
+        applyImgTransform(MAX_ZOOM, panRef.current.x * ratio + relX * (1 - ratio), panRef.current.y * ratio + relY * (1 - ratio), 'spring')
         syncZoomPanState()
       }, 160)
     } else if (next <= 1.01) {
@@ -895,7 +943,7 @@ export function Lightbox({
         syncZoomPanState()
       }, 110)
     } else {
-      // Direct-DOM GPU zoom on videos (no CSS transition lag or per-tick React re-render)
+      // Direct-DOM GPU zoom anchored to cursor
       applyImgTransform(next, scaledPanX, scaledPanY, asset.kind !== 'video')
       if (wheelSyncTimer.current !== null) window.clearTimeout(wheelSyncTimer.current)
       wheelSyncTimer.current = window.setTimeout(() => {
@@ -1476,13 +1524,18 @@ export function Lightbox({
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseUp}
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
             if (!canZoom) return
             wheelRawZoomRef.current = zoomRef.current > 1 ? 1 : 2.5
             if (zoomRef.current > 1) {
               applyImgTransform(1, 0, 0, true)
             } else {
-              applyImgTransform(2.5, 0, 0, true)
+              const rect = stageRef.current?.getBoundingClientRect()
+              const cx = rect ? rect.left + rect.width / 2 : window.innerWidth / 2
+              const cy = rect ? rect.top + rect.height / 2 : window.innerHeight / 2
+              const relX = e.clientX - cx
+              const relY = e.clientY - cy
+              applyImgTransform(2.5, relX * (1 - 2.5), relY * (1 - 2.5), true)
             }
             syncZoomPanState()
           }}
@@ -1605,10 +1658,10 @@ export function Lightbox({
                         )}
                         <video
                           ref={activeVideoRef}
-                          key={`${slideAsset.id}-${videoFallback ? 'fb' : videoQuality}-${mode360 ? '360' : '2d'}`}
+                          key={`${slideAsset.id}-${useHLS ? 'hls' : videoFallback ? 'fb' : 'raw'}-${mode360 ? '360' : '2d'}`}
                           src={
-                            videoQuality !== 'original'
-                              ? `/api/assets/${slideAsset.id}/stream?q=${videoQuality}${streamStartSec > 0.5 ? `&start=${streamStartSec.toFixed(1)}` : ''}`
+                            useHLS
+                              ? undefined
                               : videoFallback
                                 ? `/api/assets/${slideAsset.id}/stream`
                                 : currentFileUrl || `/api/assets/${slideAsset.id}/file`
@@ -1619,54 +1672,6 @@ export function Lightbox({
                           playsInline
                           onLoadedData={() => setVideoReady(true)}
                           onCanPlay={() => setVideoReady(true)}
-                          onLoadedMetadata={(e) => {
-                            if (resumeTimeRef.current > 0.5 && videoQuality === 'original') {
-                              try {
-                                e.currentTarget.currentTime = resumeTimeRef.current
-                              } catch {
-                                // ignore
-                              }
-                              resumeTimeRef.current = 0
-                            }
-                          }}
-                          onWaiting={(e) => {
-                            // Automatic medium-sensitivity quality adaptation (Original -> 1080p -> 720p)
-                            // Ignore transient buffer catchups during scrubbing/seeking
-                            const v = e.currentTarget
-                            if (videoQuality === '720p' || v.seeking) return
-                            const now = Date.now()
-                            stallTimesRef.current = stallTimesRef.current.filter((t) => now - t < 10000)
-                            stallTimesRef.current.push(now)
-                            const stepDown = () => {
-                              // Never abandon playback if already buffered ahead or paused
-                              if (v.paused || v.readyState >= 3) return
-                              const cur = v.currentTime || 0
-                              resumeTimeRef.current = cur
-                              setStreamStartSec(cur)
-                              stallTimesRef.current = []
-                              setVideoFallback(false)
-                              setVideoQuality((q) => (q === 'original' ? '1080p' : '720p'))
-                            }
-                            if (stallTimesRef.current.length >= 3) {
-                              if (videoStallTimer.current !== null) {
-                                window.clearTimeout(videoStallTimer.current)
-                                videoStallTimer.current = null
-                              }
-                              stepDown()
-                              return
-                            }
-                            if (videoStallTimer.current !== null) window.clearTimeout(videoStallTimer.current)
-                            videoStallTimer.current = window.setTimeout(() => {
-                              videoStallTimer.current = null
-                              stepDown()
-                            }, 2400)
-                          }}
-                          onPlaying={() => {
-                            if (videoStallTimer.current !== null) {
-                              window.clearTimeout(videoStallTimer.current)
-                              videoStallTimer.current = null
-                            }
-                          }}
                           onClick={(e) => {
                             if (didDrag.current) return
                             const rect = e.currentTarget.getBoundingClientRect()
@@ -1686,11 +1691,12 @@ export function Lightbox({
                             if (slideshow && !slideshowPaused) advanceSlideshow()
                           }}
                           onError={() => {
-                            if (!videoFallback) setVideoFallback(true)
+                            if (useHLS) setHlsDisabled(true)
+                            else if (!videoFallback) setVideoFallback(true)
                           }}
                           className="absolute inset-0 w-full h-full object-contain outline-none"
                           style={{
-                            opacity: videoReady || videoQuality !== 'original' || !slideAsset.hasThumb ? 1 : 0,
+                            opacity: videoReady || !slideAsset.hasThumb ? 1 : 0,
                           }}
                         />
                         <canvas
