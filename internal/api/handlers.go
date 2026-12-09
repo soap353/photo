@@ -895,6 +895,7 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 			}
 			s.clearVaultKey(id)
 		} else {
+			oldKey := s.getVaultKey(id)
 			h, err := auth.HashPassword(*body.Password)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, "hash error")
@@ -908,8 +909,12 @@ func (s *Server) handleUpdateAlbum(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, "pq key error")
 				return
 			}
-			_, _ = s.db.Exec(`UPDATE albums SET password_hash = ?, vault_salt = ?, pq_key_enc = ? WHERE id = ?`, h, vaultSalt, pqEnc, id)
-			s.setVaultKey(id, &media.VaultKey{Classic: classicKey, DK: dk, EK: dk.EncapsulationKey()})
+			newVK := &media.VaultKey{Classic: classicKey, DK: dk, EK: dk.EncapsulationKey()}
+			if oldKey.Valid() {
+				s.reencryptAlbumVault(id, oldKey, newVK, true)
+			}
+			_, _ = s.db.Exec(`UPDATE albums SET password_hash = ?, vault_salt = ?, pq_key_enc = ?, hide_from_timeline = 1 WHERE id = ?`, h, vaultSalt, pqEnc, id)
+			s.setVaultKey(id, newVK)
 			_ = s.auth.UnlockAlbum(w, r, id)
 			s.lockAllAssetsInAlbum(id)
 		}

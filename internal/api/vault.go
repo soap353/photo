@@ -335,6 +335,10 @@ func (s *Server) lockAssetInAlbum(albumID, assetID string) {
 
 // migrateAlbumVaultToV3 upgrades legacy LUMAV1/LUMAV2 files & thumbnails in a locked album to LUMAV3 (ML-KEM-1024 + Argon2id + AAD).
 func (s *Server) migrateAlbumVaultToV3(albumID string, oldKey, newKey *media.VaultKey) {
+	s.reencryptAlbumVault(albumID, oldKey, newKey, false)
+}
+
+func (s *Server) reencryptAlbumVault(albumID string, oldKey, newKey *media.VaultKey, force bool) {
 	if !oldKey.Valid() || !newKey.HasPQ() {
 		return
 	}
@@ -357,7 +361,7 @@ func (s *Server) migrateAlbumVaultToV3(albumID string, oldKey, newKey *media.Vau
 	rows.Close()
 
 	reenc := func(p string) {
-		if media.IsVaultFile(p) && !media.IsVaultFileV3(p) {
+		if media.IsVaultFile(p) && (force || !media.IsVaultFileV3(p)) {
 			_ = media.ReencryptVaultFilePQ(p, oldKey, newKey)
 		}
 	}

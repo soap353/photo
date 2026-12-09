@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Heart,
   Lock,
+  MoreVertical,
   Plus,
   Trash2,
   X,
@@ -59,6 +60,10 @@ export function AlbumsView({
   const [unlockTarget, setUnlockTarget] = useState<Album | null>(null)
   const [unlockPw, setUnlockPw] = useState('')
   const [unlockErr, setUnlockErr] = useState('')
+  const [showOptions, setShowOptions] = useState(false)
+  const [editName, setEditName] = useState('')
+  const [editPassword, setEditPassword] = useState('')
+  const [savingOptions, setSavingOptions] = useState(false)
 
   const [activeAlbum, setActiveAlbum] = useState<Album | null>(null)
   const [albumAssets, setAlbumAssets] = useState<Asset[]>([])
@@ -201,6 +206,53 @@ export function AlbumsView({
     }
   }
 
+  async function handleSaveOptions(e: React.FormEvent) {
+    e.preventDefault()
+    if (!activeAlbum) return
+    const trimmedName = editName.trim()
+    if (!trimmedName) return
+    setSavingOptions(true)
+    try {
+      const payload: { name?: string; password?: string } = {}
+      if (trimmedName !== activeAlbum.name) payload.name = trimmedName
+      if (editPassword.length > 0) payload.password = editPassword
+      if (Object.keys(payload).length > 0) {
+        await api.updateAlbum(activeAlbum.id, payload)
+        const res = await api.getAlbumAssets(activeAlbum.id)
+        setActiveAlbum(res.album)
+        setAlbumAssets(res.assets)
+        onRefresh()
+        onToast('Album updated')
+      }
+      setShowOptions(false)
+      setEditPassword('')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to update album')
+    } finally {
+      setSavingOptions(false)
+    }
+  }
+
+  async function handleRemovePassword() {
+    if (!activeAlbum || !activeAlbum.isLocked) return
+    if (!confirm(`Remove password protection from "${activeAlbum.name}"? Its contents will appear in the main gallery.`)) return
+    setSavingOptions(true)
+    try {
+      await api.updateAlbum(activeAlbum.id, { password: '' })
+      const res = await api.getAlbumAssets(activeAlbum.id)
+      setActiveAlbum(res.album)
+      setAlbumAssets(res.assets)
+      setShowOptions(false)
+      setEditPassword('')
+      onRefresh()
+      onToast('Album password removed')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to remove password')
+    } finally {
+      setSavingOptions(false)
+    }
+  }
+
   async function deleteAlbum(al: Album) {
     if (!confirm(`Delete album "${al.name}" and move its contents to Trash?`)) return
     if (!confirm(`Are you sure? All photos and videos inside "${al.name}" will be moved to Trash (recoverable for 7 days).`)) return
@@ -323,11 +375,99 @@ export function AlbumsView({
               <CheckSquare className="w-3.5 h-3.5" />
               <span>{selectMode ? 'Done' : 'Select'}</span>
             </button>
-            <button onClick={() => deleteAlbum(activeAlbum)} className="btn-plain btn-danger p-1" title="Delete album and contents">
-              <Trash2 className="w-4 h-4" />
+            <button
+              onClick={() => {
+                setEditName(activeAlbum.name)
+                setEditPassword('')
+                setShowOptions(true)
+              }}
+              className="btn-plain p-1"
+              title="Album options"
+            >
+              <MoreVertical className="w-4 h-4" />
             </button>
           </div>
         </div>
+
+        {/* Album Options Modal (Rename, Change/Remove Password, Delete) */}
+        {showOptions && (
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowOptions(false)
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            style={{ background: 'var(--backdrop)', backdropFilter: 'blur(18px)' }}
+          >
+            <form onSubmit={handleSaveOptions} autoComplete="off" className="glass-strong rounded-3xl p-6 w-full max-w-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">Album Options</h3>
+                <button type="button" onClick={() => setShowOptions(false)} className="btn-plain p-1">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    Album Name
+                  </label>
+                  <input
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    placeholder="Album name"
+                    className="glass-input w-full px-3.5 py-2 rounded-xl text-base sm:text-xs outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {activeAlbum.isLocked ? 'New Password (leave blank to keep current)' : 'Set Password (optional)'}
+                  </label>
+                  <input
+                    type="password"
+                    name="album_new_pw"
+                    autoComplete="new-password"
+                    value={editPassword}
+                    onChange={(e) => setEditPassword(e.target.value)}
+                    placeholder={activeAlbum.isLocked ? 'Enter new password' : 'Enter password to lock album'}
+                    className="glass-input w-full px-3.5 py-2 rounded-xl text-base sm:text-xs outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2 border-t text-xs" style={{ borderColor: 'var(--line-color)' }}>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={savingOptions}
+                    onClick={() => {
+                      setShowOptions(false)
+                      void deleteAlbum(activeAlbum)
+                    }}
+                    className="btn-plain btn-danger py-1 inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Album</span>
+                  </button>
+                  {activeAlbum.isLocked && (
+                    <button
+                      type="button"
+                      disabled={savingOptions}
+                      onClick={() => void handleRemovePassword()}
+                      className="btn-plain py-1"
+                    >
+                      Unlock Permanently
+                    </button>
+                  )}
+                </div>
+                <button type="submit" disabled={savingOptions} className="btn-plain btn-accent py-1">
+                  {savingOptions ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
 
         {albumAssets.length === 0 ? (
           <div className="glass rounded-3xl p-12 text-center space-y-2">
